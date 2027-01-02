@@ -6,6 +6,7 @@
 import type { RobotFaceController, PluginFaceExpressionId, FaceExpressionBehavior } from "@super-looi/runtime/face";
 import type { MediaPlaybackPresence } from "../plugins/contracts.js";
 import type { IuiAvailableEvent } from "../intelligent-ui/protocol.js";
+import type { VoiceConversationMessage, VoiceConversationSnapshot } from "../voice/types.js";
 
 export type PluginFaceLease = ReturnType<RobotFaceController["getPluginLayerSummary"]>;
 export interface PluginFaceRecipe {
@@ -60,6 +61,7 @@ export type RuntimeDeltaEvent =
   | { readonly type: "body.changed"; readonly configuration: unknown; readonly status: unknown }
   | { readonly type: "body.dock_changed"; readonly docked: boolean }
   | { readonly type: "voice.state"; readonly state: unknown; readonly config?: unknown }
+  | { readonly type: "voice.conversation"; readonly conversationId: string; readonly messages: readonly VoiceConversationMessage[] }
   | { readonly type: "voice.audio_level"; readonly level: number }
   | { readonly type: "voice.cascaded_models"; readonly snapshot: unknown; readonly config: unknown }
   | { readonly type: "voice.cascaded_stage"; readonly stage: unknown }
@@ -104,6 +106,7 @@ export interface RuntimeHydrationPayload {
   readonly bodyConfiguration: unknown;
   readonly bodyStatus: unknown;
   readonly voiceState: unknown;
+  readonly voiceConversation?: VoiceConversationSnapshot;
   readonly voiceConfig: unknown;
   readonly localTts?: unknown;
   readonly cascadedConfig: unknown;

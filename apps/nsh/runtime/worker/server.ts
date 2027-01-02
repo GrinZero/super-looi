@@ -73,6 +73,8 @@ export interface WorkerUiContextState {
   locale: "zh-CN" | "en-US";
   selectedTaskId?: string;
   taskPageOffset: number;
+  taskSearchQuery: string;
+  taskStatusFilter: string;
   selectedWorkItemId?: string;
   homeLoggingIn: boolean;
   oauthRunning: boolean;
@@ -108,6 +110,8 @@ export class WorkerRuntimeServer {
     activeSpace: "face",
     locale: "zh-CN",
     taskPageOffset: 0,
+    taskSearchQuery: "",
+    taskStatusFilter: "all",
     homeLoggingIn: false,
     oauthRunning: false,
   };
@@ -460,6 +464,19 @@ export class WorkerRuntimeServer {
       },
       onConversationUpdated: (conversationId: string, messages: any) => {
         this.voiceMemoryObserver.observe(conversationId, messages);
+        emitEvent(
+          {
+            type: "voice.conversation",
+            conversationId,
+            messages: Array.isArray(messages)
+              ? messages.map((message) => ({
+                  role: message.role,
+                  content: message.content,
+                }))
+              : [],
+          },
+          { urgent: false, coalesceKey: "voice.conversation" },
+        );
       },
       onConversationActivity: () => {
         this.runtime.agent.touchVoiceConversation();
@@ -1286,7 +1303,10 @@ export class WorkerRuntimeServer {
     let page: unknown;
     if (historyChanged) {
       try {
-        page = this.runtime.agent.history.page(this.uiContext.taskPageOffset);
+        page = this.runtime.agent.history.page(this.uiContext.taskPageOffset, 10, {
+          query: this.uiContext.taskSearchQuery,
+          status: this.uiContext.taskStatusFilter,
+        });
       } catch (error) {
         recordFailure("history.page", error);
       }
@@ -1402,7 +1422,10 @@ export class WorkerRuntimeServer {
       decision: this.runtime.decision.snapshot(),
       memoryDream: this.runtime.agent.memoryDreamSettings(),
       activeTasks: this.runtime.agent.activeTasks(),
-      taskPage: this.runtime.agent.history.page(this.uiContext.taskPageOffset),
+      taskPage: this.runtime.agent.history.page(this.uiContext.taskPageOffset, 10, {
+        query: this.uiContext.taskSearchQuery,
+        status: this.uiContext.taskStatusFilter,
+      }),
       workItems: this.runtime.workItems
         .list()
         .map((item) => this.runtime.workItems.get(item.id) ?? item),
@@ -1416,6 +1439,7 @@ export class WorkerRuntimeServer {
       bodyConfiguration: this.runtime.body.configuration(),
       bodyStatus: this.runtime.body.status(),
       voiceState: this.voice.snapshot(),
+      voiceConversation: this.voice.conversationSnapshot(),
       voiceConfig: this.voice.configuration(),
       localTts: this.localTts.snapshot(),
       cascadedConfig: this.voice.cascadedConfigSnapshot(),

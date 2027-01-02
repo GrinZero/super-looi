@@ -1,9 +1,29 @@
 import { t } from "../../i18n";
 import { Clipboard, effect, reduceMotion, Scroll, signal, Text, View, windowSize, type ScrollRef } from "nsh";
 import { Button } from "nsh/base";
+import type { VoiceConversationMessage, VoiceState } from "../../runtime/voice/types";
 import { ActionButton } from "../primitives/Button";
 import { UiIcon } from "../primitives/Icon";
 import { Panel } from "../primitives/Overlay";
+import {
+  buildVoiceTranscriptEntries,
+  clearCopyFeedback,
+  formatVoiceTranscriptForCopy,
+  INITIAL_COPY_FEEDBACK_STATE,
+  isAllCopied,
+  isTurnCopied,
+  isVoiceConversationActive,
+  markCopyAllFeedback,
+  markCopyTurnFeedback,
+  nextTranscriptPinState,
+  repinTranscriptState,
+  RESPONSE_COPY_FEEDBACK_MS,
+  shouldResetCopyFeedback,
+  shouldShowBackToBottom,
+  type ResponseCopyFeedbackState,
+  type ResponsePanelModeSnapshot,
+  type TranscriptPinState,
+} from "../voice-transcript-model";
 
 const WAVE_RATIOS = [0.34, 0.56, 0.84, 1, 0.78, 0.52, 0.34];
 
@@ -318,54 +338,296 @@ export function ResponsePreview(props: {
 export function ResponsePanel(props: {
   open: boolean;
   text: string;
+  voiceMessages?: readonly VoiceConversationMessage[];
+  voiceState?: VoiceState;
+  preferVoiceTranscript?: boolean;
   onClose: () => void;
   onFollowUp?: () => void;
 }) {
-  const copied = signal(false);
+  const copyFeedback = signal<ResponseCopyFeedbackState>(INITIAL_COPY_FEEDBACK_STATE);
+  const viewportHeight = signal(0);
+  const contentHeight = signal(0);
+  const pinState = signal<TranscriptPinState>({ pinnedToBottom: true, lastScrollY: 0 });
+  let scroll: ScrollRef | undefined;
+  let latestCopyFeedback: ResponseCopyFeedbackState = INITIAL_COPY_FEEDBACK_STATE;
+  let latestPinState: TranscriptPinState = { pinnedToBottom: true, lastScrollY: 0 };
+  let wasOpen = false;
+  let prevMode: ResponsePanelModeSnapshot = { open: false, showingTranscript: false };
+  let copyRequestToken = 0;
+
+  const setCopyFeedback = (next: ResponseCopyFeedbackState) => {
+    if (next === latestCopyFeedback) return;
+    latestCopyFeedback = next;
+    copyFeedback.set(next);
+  };
+
+  const updatePinState = (next: TranscriptPinState) => {
+    latestPinState = next;
+    pinState.set(next);
+  };
+
+  const resetCopyFeedback = () => {
+    copyRequestToken += 1;
+    setCopyFeedback(clearCopyFeedback(latestCopyFeedback));
+  };
+
+  const voiceEntries = () =>
+    buildVoiceTranscriptEntries(props.voiceMessages ?? [], props.voiceState);
+
+  const showVoiceTranscript = () =>
+    voiceEntries().length > 0 &&
+    (Boolean(props.preferVoiceTranscript) ||
+      isVoiceConversationActive(props.voiceState) ||
+      !props.text);
+
+  const copyAllPayload = () =>
+    showVoiceTranscript()
+      ? formatVoiceTranscriptForCopy(voiceEntries(), {
+          user: t("voiceTurnYou"),
+          assistant: t("voiceTurnLooi"),
+        })
+      : props.text;
+
+  const showBackToBottom = () =>
+    shouldShowBackToBottom({
+      showingTranscript: showVoiceTranscript(),
+      contentHeight: contentHeight(),
+      viewportHeight: viewportHeight(),
+      pinState: pinState(),
+    });
+
+  const jumpToBottom = () => {
+    const targetY = Math.max(0, contentHeight() - viewportHeight());
+    updatePinState(repinTranscriptState(latestPinState, targetY));
+    if (targetY > 0) {
+      scroll?.scrollTo({
+        y: targetY,
+        animated: !reduceMotion(),
+      });
+    }
+  };
+
   effect(() => {
-    void props.open;
-    void props.text;
-    copied.set(false);
+    const nextMode: ResponsePanelModeSnapshot = {
+      open: props.open,
+      showingTranscript: showVoiceTranscript(),
+    };
+    if (shouldResetCopyFeedback(prevMode, nextMode)) {
+      resetCopyFeedback();
+    }
+    prevMode = nextMode;
   });
+
+  effect(() => {
+    const state = copyFeedback();
+    if (state.kind === "none") return;
+    const timer = setTimeout(() => {
+      setCopyFeedback(clearCopyFeedback(latestCopyFeedback));
+    }, RESPONSE_COPY_FEEDBACK_MS);
+    return () => clearTimeout(timer);
+  });
+
+  effect(() => {
+    const open = props.open;
+    const showingTranscript = showVoiceTranscript();
+    const entries = voiceEntries();
+    const lastContent = entries[entries.length - 1]?.content ?? "";
+    const contentH = contentHeight();
+    const viewportH = viewportHeight();
+    void entries.length;
+    void lastContent;
+
+    if (!open) {
+      wasOpen = false;
+      if (!latestPinState.pinnedToBottom || latestPinState.lastScrollY !== 0) {
+        updatePinState({ pinnedToBottom: true, lastScrollY: 0 });
+      }
+      return;
+    }
+    const justOpened = !wasOpen;
+    wasOpen = true;
+    if (justOpened) {
+      updatePinState({ pinnedToBottom: true, lastScrollY: 0 });
+    }
+    if (!showingTranscript || !latestPinState.pinnedToBottom) return;
+    const targetY = Math.max(0, contentH - viewportH);
+    if (targetY > 0) {
+      scroll?.scrollTo({
+        y: targetY,
+        animated: !justOpened && !reduceMotion(),
+      });
+    }
+  });
+
+  const turnRoleLabel = (role: "user" | "assistant") =>
+    (role === "user" ? t("voiceTurnYou") : t("voiceTurnLooi")).replace(/[：:]\s*$/, "");
+
+  const turnCopyAccessibilityLabel = (
+    role: "user" | "assistant",
+    turnIndex: number,
+    copiedNow: boolean,
+  ) =>
+    t(copiedNow ? "voiceCopiedTurnLabel" : "voiceCopyTurnLabel", {
+      turn: String(turnIndex + 1),
+      role: turnRoleLabel(role),
+    });
+
   return (
     <Panel
       open={props.open}
-      title={t("looisReply")}
+      title={showVoiceTranscript() ? t("voiceTranscriptTitle") : t("looisReply")}
       onClose={props.onClose}
       height={460}
+      wide={showVoiceTranscript()}
+      scrollRef={(node) => {
+        scroll = node;
+      }}
+      onScroll={(event) => {
+        if (!showVoiceTranscript()) return;
+        viewportHeight.set(event.size.height);
+        contentHeight.set(event.contentSize.height);
+        updatePinState(nextTranscriptPinState(latestPinState, event));
+      }}
+      onScrollLayout={(event) => {
+        viewportHeight.set(event.bounds.size.height);
+      }}
       footer={
-        <View class="flex-row items-center justify-end gap-2">
-          <ActionButton
-            compact
-            kind="quiet"
-            testID="response-panel-copy"
-            label={copied() ? t("copied") : t("copy")}
-            onPress={() => {
-              void Clipboard.writeText(props.text)
-                .then(() => copied.set(true))
-                .catch(() => copied.set(false));
-            }}
-          />
-          <If when={Boolean(props.onFollowUp)}>
+        <View class="w-full flex-row items-center justify-between gap-2">
+          <View class="flex-row items-center shrink-0">
+            <If when={showBackToBottom()}>
+              <ActionButton
+                compact
+                kind="quiet"
+                testID="response-panel-back-to-bottom"
+                label={t("voiceBackToBottom")}
+                onPress={jumpToBottom}
+              />
+            </If>
+          </View>
+          <View class="flex-row items-center justify-end gap-2 shrink-0">
             <ActionButton
               compact
-              kind="primary"
-              testID="response-panel-followup"
-              label={t("stageReplyFollowUp")}
+              kind="quiet"
+              testID="response-panel-copy"
+              label={
+                isAllCopied(copyFeedback())
+                  ? t("copied")
+                  : showVoiceTranscript()
+                    ? t("voiceCopyAllTranscript")
+                    : t("copy")
+              }
               onPress={() => {
-                props.onClose();
-                props.onFollowUp?.();
+                const payload = copyAllPayload();
+                if (!payload) return;
+                const token = ++copyRequestToken;
+                void Clipboard.writeText(payload)
+                  .then(() => {
+                    if (!props.open || token !== copyRequestToken) return;
+                    setCopyFeedback(markCopyAllFeedback(latestCopyFeedback));
+                  })
+                  .catch(() => {
+                    if (token !== copyRequestToken) return;
+                    setCopyFeedback(clearCopyFeedback(latestCopyFeedback));
+                  });
               }}
             />
-          </If>
+            <If when={Boolean(props.onFollowUp)}>
+              <ActionButton
+                compact
+                kind="primary"
+                testID="response-panel-followup"
+                label={t("stageReplyFollowUp")}
+                onPress={() => {
+                  props.onClose();
+                  props.onFollowUp?.();
+                }}
+              />
+            </If>
+          </View>
         </View>
       }
     >
-      <View selectable={true}>
-        <Text testID="full-reply-text" class="text-foreground text-base">
-          {props.text}
-        </Text>
-      </View>
+      <If
+        when={showVoiceTranscript()}
+        else={
+          <View selectable={true}>
+            <Text testID="full-reply-text" class="text-foreground text-base">
+              {props.text}
+            </Text>
+          </View>
+        }
+      >
+        <View
+          testID="voice-transcript-list"
+          class="w-full gap-2.5"
+          onLayout={(event) => {
+            contentHeight.set(event.bounds.size.height);
+          }}
+        >
+          <Each of={voiceEntries()} key={(entry) => entry.key}>
+            {(entry, index) => (
+              <View
+                testID={`voice-turn-${index()}`}
+                class={
+                  entry().role === "user"
+                    ? "w-full rounded-xl border border-border bg-muted px-3.5 py-2.5 gap-1.5"
+                    : "w-full rounded-xl border border-border bg-card px-3.5 py-2.5 gap-1.5"
+                }
+              >
+                <View class="w-full flex-row items-center justify-between gap-2">
+                  <View class="flex-row items-center gap-1.5">
+                    <Text class="text-muted-foreground text-xs font-semibold">
+                      {turnRoleLabel(entry().role)}
+                    </Text>
+                    <If when={entry().live}>
+                      <View class="px-1.5 py-0.5 rounded bg-background border border-border">
+                        <Text class="text-muted-foreground text-xs">
+                          {t("voiceTranscriptLiveBadge")}
+                        </Text>
+                      </View>
+                    </If>
+                  </View>
+                  <Button
+                    testID={`voice-turn-copy-${index()}`}
+                    accessibilityLabel={turnCopyAccessibilityLabel(
+                      entry().role,
+                      index(),
+                      isTurnCopied(copyFeedback(), entry().key),
+                    )}
+                    hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+                    onPress={() => {
+                      const key = entry().key;
+                      const token = ++copyRequestToken;
+                      void Clipboard.writeText(entry().content)
+                        .then(() => {
+                          if (!props.open || token !== copyRequestToken) return;
+                          setCopyFeedback(markCopyTurnFeedback(latestCopyFeedback, key));
+                        })
+                        .catch(() => {
+                          if (token !== copyRequestToken) return;
+                          setCopyFeedback(clearCopyFeedback(latestCopyFeedback));
+                        });
+                    }}
+                    class="px-2 py-0.5 rounded-md border border-border bg-background active:opacity-75 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1 focus-visible:ring-offset-card"
+                  >
+                    <Text class="text-muted-foreground text-xs font-medium">
+                      {isTurnCopied(copyFeedback(), entry().key) ? t("copied") : t("copy")}
+                    </Text>
+                  </Button>
+                </View>
+                <View selectable={true}>
+                  <Text
+                    testID={`voice-turn-text-${index()}`}
+                    class="text-foreground text-sm leading-5"
+                  >
+                    {entry().content}
+                  </Text>
+                </View>
+              </View>
+            )}
+          </Each>
+        </View>
+      </If>
     </Panel>
   );
 }

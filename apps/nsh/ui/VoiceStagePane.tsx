@@ -4,6 +4,7 @@ import { Button, Popover } from "nsh/base";
 import type { createAppStore } from "../store";
 import { AmbientAura, type AmbientAuraTone } from "./primitives/AmbientAura";
 import { VoiceInlineIcon } from "./VoiceInlineIcon";
+import { shouldShowVoiceStageSubtitles } from "./voice-transcript-model";
 
 export { VoiceInlineIcon };
 
@@ -16,9 +17,11 @@ const STAGE_WAVE_RATIOS = [
 export function VoiceStagePane(props: {
   store: ReturnType<typeof createAppStore>;
   compact?: boolean;
+  onOpenTranscript?: () => void;
 }) {
   const insets = safeAreaInsets();
   const state = () => props.store.voiceState();
+  const conversationMessages = () => props.store.voiceConversationMessages?.() ?? [];
   const isCascaded = () => props.store.voiceProviderId() === "cascaded";
   const cascadedCfg = () => props.store.cascadedConfig?.();
   const cascadedModels = () => props.store.cascadedModels?.();
@@ -28,6 +31,9 @@ export function VoiceStagePane(props: {
   const isPreviewing = () => state().purpose === "preview";
   const active = () => ["connecting", "listening", "speaking"].includes(state().phase);
   const connected = () => ["listening", "speaking"].includes(state().phase);
+  const showLiveSubtitles = () => shouldShowVoiceStageSubtitles(state());
+  const hasTranscriptHistory = () =>
+    conversationMessages().length > 0 || showLiveSubtitles();
   const audioActive = () =>
     state().phase === "speaking" || (state().phase === "listening" && !state().muted);
 
@@ -262,7 +268,7 @@ export function VoiceStagePane(props: {
         </Text>
 
         <If
-          when={!isPreviewing() && Boolean(state().userTranscript || state().transcript)}
+          when={showLiveSubtitles()}
           else={
             <If
               when={isPreviewing()}
@@ -299,6 +305,21 @@ export function VoiceStagePane(props: {
               </View>
             </If>
           </View>
+        </If>
+
+        <If when={hasTranscriptHistory() && Boolean(props.onOpenTranscript)}>
+          <Button
+            testID="voice-open-transcript-btn"
+            hitSlop={8}
+            onPress={() => props.onOpenTranscript?.()}
+            class="px-3.5 py-1.5 rounded-full border border-border bg-card flex-row items-center justify-center gap-1.5 active:bg-muted focus:border-ring"
+          >
+            <Text class="text-foreground text-xs font-medium">
+              {conversationMessages().length > 0
+                ? t("voiceOpenTranscriptCount", { count: conversationMessages().length })
+                : t("voiceOpenTranscript")}
+            </Text>
+          </Button>
         </If>
 
         <If when={voiceNeedsReconnect()}>

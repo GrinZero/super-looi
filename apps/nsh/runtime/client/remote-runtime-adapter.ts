@@ -24,6 +24,7 @@ import type {
 } from "../rpc/protocol.js";
 import type { MediaPlaybackPresence, MediaPlayerControlAction } from "../plugins/contracts.js";
 import type { PluginEvent } from "../plugins/shared-types.js";
+import type { VoiceConversationMessage, VoiceConversationSnapshot } from "../voice/types.js";
 import type { RuntimeClient } from "./runtime-client.js";
 
 type PluginPermissionEvent = Extract<PluginEvent, { type: "permission_changed" }>;
@@ -47,6 +48,35 @@ function normalizePluginPermissionEvents(raw: unknown): PluginPermissionEvent[] 
 
 function pluginPermissionKey(ev: Pick<PluginPermissionEvent, "pluginId" | "operation">): string {
   return `${ev.pluginId}\0${ev.operation}`;
+}
+
+function normalizeVoiceConversation(raw: unknown): VoiceConversationSnapshot {
+  if (!raw || typeof raw !== "object") {
+    return { conversationId: "", messages: [] };
+  }
+  const conversationId =
+    typeof (raw as { conversationId?: unknown }).conversationId === "string"
+      ? (raw as { conversationId: string }).conversationId
+      : "";
+  const rawMessages = (raw as { messages?: unknown }).messages;
+  const messages: VoiceConversationMessage[] = [];
+  if (Array.isArray(rawMessages)) {
+    for (const item of rawMessages) {
+      if (
+        item &&
+        typeof item === "object" &&
+        ((item as { role?: unknown }).role === "user" ||
+          (item as { role?: unknown }).role === "assistant") &&
+        typeof (item as { content?: unknown }).content === "string"
+      ) {
+        messages.push({
+          role: (item as { role: "user" | "assistant" }).role,
+          content: (item as { content: string }).content,
+        });
+      }
+    }
+  }
+  return { conversationId, messages };
 }
 
 export interface RemoteProjectionState {
@@ -73,6 +103,7 @@ export interface RemoteProjectionState {
   bodyConfiguration: any;
   bodyStatus: any;
   voiceState: any;
+  voiceConversation: VoiceConversationSnapshot;
   voiceConfig: any;
   cascadedConfig: any;
   cascadedModels: any;
@@ -110,6 +141,7 @@ export function createRemoteProjectionState(initial: RuntimeHydrationPayload): R
     bodyConfiguration: initial.bodyConfiguration,
     bodyStatus: initial.bodyStatus,
     voiceState: initial.voiceState,
+    voiceConversation: normalizeVoiceConversation(initial.voiceConversation),
     voiceConfig: initial.voiceConfig,
     cascadedConfig: initial.cascadedConfig,
     cascadedModels: initial.cascadedModels,
@@ -156,6 +188,7 @@ export function createRemoteRuntimeBridge(
     onPluginUiMounted?: (pluginId: string, digest: string) => void;
     onPluginUiUnmounted?: (pluginId: string) => void;
     onVoiceState?: (state: any) => void;
+    onVoiceConversation?: (snapshot: VoiceConversationSnapshot) => void;
     onVoiceAudioLevel?: (level: number) => void;
     onVoiceExpression?: (request: any) => void;
     onVoiceUserSpeechStarted?: (interruptedSpeaking: boolean) => void;
@@ -187,6 +220,11 @@ export function createRemoteRuntimeBridge(
   restoreFace(initial);
 
   const inFlightTaskDetails = new Set<string>();
+  const taskPageCacheKey = (offset: number, limit: number, query: string, status: string) =>
+    `${offset}\u0000${limit}\u0000${query}\u0000${status}`;
+  let cachedTaskPageKey = taskPageCacheKey(0, 10, "", "all");
+  let inFlightTaskPageKey: string | undefined;
+  let taskPageSeq = 0;
   const listeners = {
     updates: new Set<(snap: any) => void>(),
     plugins: new Set<(ev: any) => void>(),
@@ -259,6 +297,7 @@ export function createRemoteRuntimeBridge(
     state.bodyConfiguration = payload.bodyConfiguration;
     state.bodyStatus = payload.bodyStatus;
     state.voiceState = payload.voiceState;
+    state.voiceConversation = normalizeVoiceConversation(payload.voiceConversation);
     state.voiceConfig = payload.voiceConfig;
     state.cascadedConfig = payload.cascadedConfig;
     state.cascadedModels = payload.cascadedModels;
@@ -281,6 +320,7 @@ export function createRemoteRuntimeBridge(
     for (const cb of listeners.llmCatalog) cb(state.llmCatalog);
     for (const cb of listeners.cascadedModels) cb(state.cascadedModels);
     callbacks.onVoiceState?.(state.voiceState);
+    callbacks.onVoiceConversation?.(state.voiceConversation);
     callbacks.onVideoChanged?.(state.videoLogin, state.videoAuth);
   };
 
@@ -353,6 +393,13 @@ export function createRemoteRuntimeBridge(
         state.voiceState = ev.state;
         if (ev.config !== undefined) state.voiceConfig = ev.config;
         callbacks.onVoiceState?.(ev.state);
+        break;
+      case "voice.conversation":
+        state.voiceConversation = normalizeVoiceConversation({
+          conversationId: ev.conversationId,
+          messages: ev.messages,
+        });
+        callbacks.onVoiceConversation?.(state.voiceConversation);
         break;
       case "voice.audio_level":
         callbacks.onVoiceAudioLevel?.(ev.level);
@@ -470,12 +517,26 @@ export function createRemoteRuntimeBridge(
         return () => listeners.shell.delete(cb);
       },
       history: {
-        page: (offset: number) => {
-          if (state.taskPage?.offset !== offset) {
-            void client.call("agent.historyPage", { offset }).then((page) => {
-              state.taskPage = page;
-              for (const cb of listeners.history) cb(true);
-            }).catch(() => {});
+        page: (offset = 0, limit = 10, filter?: { query?: string; status?: string }) => {
+          const query = typeof filter?.query === "string" ? filter.query.trim() : "";
+          const rawStatus = typeof filter?.status === "string" ? filter.status.trim() : "";
+          const status = rawStatus && rawStatus !== "all" ? rawStatus : "all";
+          const key = taskPageCacheKey(offset, limit, query, status);
+          if (key !== cachedTaskPageKey && key !== inFlightTaskPageKey) {
+            inFlightTaskPageKey = key;
+            const seq = ++taskPageSeq;
+            void client
+              .call("agent.historyPage", { offset, limit, query, status })
+              .then((page) => {
+                if (seq !== taskPageSeq) return;
+                cachedTaskPageKey = key;
+                inFlightTaskPageKey = undefined;
+                state.taskPage = page;
+                for (const cb of listeners.history) cb(true);
+              })
+              .catch(() => {
+                if (seq === taskPageSeq) inFlightTaskPageKey = undefined;
+              });
           }
           return state.taskPage ?? { items: [], total: 0, offset, hasMore: false };
         },
@@ -870,6 +931,13 @@ export function createRemoteRuntimeBridge(
 
   const voice = {
     snapshot: () => state.voiceState,
+    conversationSnapshot: (): VoiceConversationSnapshot => ({
+      conversationId: state.voiceConversation.conversationId,
+      messages: state.voiceConversation.messages.map((message) => ({
+        role: message.role,
+        content: message.content,
+      })),
+    }),
     configuration: () => state.voiceConfig,
     cascadedConfigSnapshot: () => state.cascadedConfig,
     cascadedModelsStatus: async () => state.cascadedModels,

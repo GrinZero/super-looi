@@ -65,6 +65,9 @@ importers:
       '@super-looi/runtime':
         specifier: workspace:*
         version: link:../../packages/looi-runtime
+      '@super-looi/search':
+        specifier: workspace:*
+        version: link:../../packages/search
       i18next:
         specifier: 27.0.1
         version: 27.0.1(typescript@5.9.3)
