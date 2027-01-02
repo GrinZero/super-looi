@@ -63,13 +63,18 @@ export function TasksContextBar(props: { store: ReturnType<typeof createAppStore
             icon="refresh"
             label={t("refresh")}
             testID="refresh-tasks-btn"
-            busy={props.store.tasksSubView() === "files" && props.store.workspaceFiles.busy()}
+            busy={
+              props.store.tasksSubView() === "files"
+                ? props.store.workspaceFiles.busy()
+                : props.store.tasksSubView() === "sessions" &&
+                  Boolean(props.store.taskHistoryLoading?.())
+            }
             disabled={props.store.tasksSubView() === "sessions" && !props.store.ready()}
             onPress={() => {
               if (props.store.tasksSubView() === "files") {
                 void props.store.workspaceFiles.refresh();
               } else {
-                props.store.refreshTasks(props.store.tasks().offset);
+                void props.store.refreshTasks(props.store.tasks().offset, { force: true });
               }
             }}
           />
