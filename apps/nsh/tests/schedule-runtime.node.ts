@@ -1111,7 +1111,16 @@ test("VoiceRuntime enforces real-time 3-point quiet-hours suppression across 22:
     );
 
     // Notices without respectQuietHours: true still speak even during quiet hours
-    const unthrottledResults: Array<{ completed: boolean; interruptedReason?: string }> = [];
+    const unthrottledResults: Array<{
+      completed: boolean;
+      interruptedReason?: string;
+      deliveryEvidence?: {
+        readonly audioChunks: number;
+        readonly pcmBytesEnqueued: number;
+        readonly naturalDrain: boolean;
+        readonly silentCompletion: boolean;
+      };
+    }> = [];
     voice.enqueueNotice({
       id: "notice_unthrottled",
       spokenText: "手动触发播报",
@@ -1122,9 +1131,20 @@ test("VoiceRuntime enforces real-time 3-point quiet-hours suppression across 22:
     await waitForCondition(() =>
       sock.writes.some((frame) => JSON.stringify(frame).includes("手动触发播报")),
     );
+    sock.push({ type: "response.created", response: { id: "resp_unthrottled" } });
+    sock.push({
+      type: "response.output_audio.delta",
+      response_id: "resp_unthrottled",
+      delta: Buffer.alloc(960, 1).toString("base64"),
+    });
+    sock.push({ type: "response.output_audio.done", response_id: "resp_unthrottled" });
     sock.push({ type: "response.done", response: { id: "resp_unthrottled", status: "completed" } });
     await waitForCondition(() => unthrottledResults.length === 1);
-    assert.deepEqual(unthrottledResults[0], { completed: true });
+    assert.equal(unthrottledResults[0]?.completed, true);
+    assert.equal(unthrottledResults[0]?.interruptedReason, undefined);
+    assert.equal(unthrottledResults[0]?.deliveryEvidence?.audioChunks, 1);
+    assert.equal(unthrottledResults[0]?.deliveryEvidence?.pcmBytesEnqueued, 960);
+    assert.equal(unthrottledResults[0]?.deliveryEvidence?.silentCompletion, false);
   } finally {
     voice.close();
     await engine.close();

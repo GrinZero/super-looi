@@ -541,7 +541,6 @@ export async function executeTurnSession(params: TurnSessionParams): Promise<Wak
         );
       }
     }, 10);
-    (watchdogTimer as ReturnType<typeof setInterval> & { unref?: () => void }).unref?.();
 
     const initialCmd = dirSign * cfg.turnSpeedMin;
     firstMotorAt = now();

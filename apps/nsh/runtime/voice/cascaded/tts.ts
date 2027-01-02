@@ -166,6 +166,8 @@ interface CachedTtsTargetEntry {
   readonly target: ResolvedTtsTarget;
 }
 
+type FetchResponse = Awaited<ReturnType<typeof globalThis.fetch>>;
+
 /**
  * Unified TTS synthesizer supporting Xiaomi MiMo WAV, OpenAI streaming PCM,
  * custom OpenAI-compatible endpoints, and zero-cost system TTS fallback.
@@ -179,12 +181,12 @@ export class TtsBackend {
   constructor(private readonly options: TtsBackendOptions) {
     this.fetchImpl =
       options.fetch ??
-      ((...args: Parameters<typeof globalThis.fetch>) => {
+      (((...args: Parameters<typeof globalThis.fetch>) => {
         if (typeof globalThis.fetch !== "function") {
           return Promise.reject(new Error("Global fetch is unavailable in this runtime"));
         }
         return globalThis.fetch(...args);
-      });
+      }) as typeof globalThis.fetch);
   }
 
   private redact(text: string, secret = ""): string {
@@ -753,7 +755,7 @@ export class TtsBackend {
     });
   }
 
-  private async ensureResponseOk(stage: TtsStage, response: Response, secret: string): Promise<void> {
+  private async ensureResponseOk(stage: TtsStage, response: FetchResponse, secret: string): Promise<void> {
     if (response.ok) return;
     const rawText = await response.text().catch(() => "");
     const meta = extractHttpErrorMeta(rawText, response.status);
@@ -821,7 +823,7 @@ export class TtsBackend {
 
   private async readText(
     stage: TtsStage,
-    response: Response,
+    response: FetchResponse,
     signal: AbortSignal,
     timeout: ComposedTimeoutSignal,
     secret: string,
@@ -831,7 +833,7 @@ export class TtsBackend {
 
   private async readArrayBuffer(
     stage: TtsStage,
-    response: Response,
+    response: FetchResponse,
     signal: AbortSignal,
     timeout: ComposedTimeoutSignal,
     secret: string,
@@ -845,7 +847,7 @@ export class TtsBackend {
     url: string,
     init: RequestInit,
     secret: string,
-  ): Promise<{ response: Response; timeout: ComposedTimeoutSignal }> {
+  ): Promise<{ response: FetchResponse; timeout: ComposedTimeoutSignal }> {
     const parentSignal = init.signal ?? undefined;
     const timeout = composeTimeoutSignal(TTS_REQUEST_TIMEOUT_MS, parentSignal);
     try {

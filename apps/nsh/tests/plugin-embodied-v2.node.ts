@@ -635,7 +635,12 @@ test("VoiceRuntime & createVoiceTools enforce Fail-Closed tool guards, plugin co
   // Hardware drains queuedPlaybackMs -> 0
   queuedPlaybackMs = 0;
   const speakResult = await speakPromise;
-  assert.deepEqual(speakResult, { completed: true });
+  assert.equal(speakResult.completed, true);
+  assert.equal(speakResult.interruptedReason, undefined);
+  assert.equal(speakResult.deliveryEvidence?.audioChunks, 1);
+  assert.equal(speakResult.deliveryEvidence?.pcmBytesEnqueued, 960);
+  assert.equal(speakResult.deliveryEvidence?.naturalDrain, true);
+  assert.equal(speakResult.deliveryEvidence?.silentCompletion, false);
 
   // Verify `speak()` interrupted mid-playback resolves `{ completed: false, interruptedReason: "manual" }`
   const interruptedSpeakPromise = voice.speak({

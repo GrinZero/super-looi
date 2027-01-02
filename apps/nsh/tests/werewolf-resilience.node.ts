@@ -530,6 +530,9 @@ test("rapid dealing waits for audible speech and skips pending seats on the same
   await event({ type: "session.created" });
   assert.match(spoken().at(-1) ?? "", /欢迎/);
   assert.ok(writes.some((frame) => frame.type === "input_audio_mute.commit"));
+  await event({ type: "response.created", response: { id: "welcome" } });
+  await event({ type: "response.output_audio.delta", response_id: "welcome", delta: Buffer.alloc(4800, 1).toString("base64") });
+  await event({ type: "response.output_audio.done", response_id: "welcome" });
   await event({ type: "response.done", response: { id: "welcome", status: "completed" } });
   writes.length = 0;
   await h.send({ type: "start_dealing" });
@@ -578,6 +581,9 @@ test("rapid dealing waits for audible speech and skips pending seats on the same
   }
   await settle();
   assert.deepEqual(spoken().slice(2), ["全员领牌完毕，请闭眼。"]);
+  await event({ type: "response.created", response: { id: "all-dealt" } });
+  await event({ type: "response.output_audio.delta", response_id: "all-dealt", delta: Buffer.alloc(4800, 1).toString("base64") });
+  await event({ type: "response.output_audio.done", response_id: "all-dealt" });
   await event({ type: "response.done", response: { id: "all-dealt" } });
   await h.send({ type: "begin_first_night" });
   await settle();
@@ -1115,7 +1121,7 @@ test("Scenario 2: Cold reboot restores persisted match_checkpoint_v1 into hostPa
   }
 });
 
-test("Scenario 3: Voice muted_broadcast + verbatim prompt + recovery after connection failure + standby auto-close", async () => {
+test("Scenario 3: Voice muted_broadcast + verbatim prompt + recovery after connection failure + standby auto-close", async (t) => {
   // 3A: OpenAI verbatim proactive speech prompt
   const openAi = createOpenAiRealtimeProtocol({ providerId: "openai" });
   const payloads = openAi.encodeProactiveSpeech({
@@ -1222,6 +1228,7 @@ test("Scenario 3: Voice muted_broadcast + verbatim prompt + recovery after conne
     requestTask: async () => "ok",
     cancelTask: () => {},
   });
+  t.after(() => voice.close());
   voice.setWakeEnabled(true);
   voice.configure("TEST_KEY");
 
@@ -1251,6 +1258,8 @@ test("Scenario 3: Voice muted_broadcast + verbatim prompt + recovery after conne
   assert.equal(voice.snapshot().muted, true);
 
   activeSocketPush!({ type: "response.created", response: { id: "resp-1" } });
+  activeSocketPush!({ type: "response.output_audio.delta", response_id: "resp-1", delta: Buffer.alloc(4800, 1).toString("base64") });
+  activeSocketPush!({ type: "response.output_audio.done", response_id: "resp-1" });
   activeSocketPush!({ type: "response.done", response: { id: "resp-1" } });
   const nightResult = await nightSpeakPromise;
   assert.equal(nightResult.completed, true);
@@ -1290,6 +1299,8 @@ test("Scenario 3: Voice muted_broadcast + verbatim prompt + recovery after conne
   });
   await new Promise((r) => setTimeout(r, 15));
   activeSocketPush!({ type: "response.created", response: { id: "resp-2" } });
+  activeSocketPush!({ type: "response.output_audio.delta", response_id: "resp-2", delta: Buffer.alloc(4800, 1).toString("base64") });
+  activeSocketPush!({ type: "response.output_audio.done", response_id: "resp-2" });
   activeSocketPush!({ type: "response.done", response: { id: "resp-2" } });
   const dayResult = await daySpeakPromise;
   assert.equal(dayResult.completed, true);
@@ -2652,7 +2663,11 @@ async function mountCompanionScript(params: {
     },
     fetch: fakeFetch,
     AbortController,
-    setTimeout,
+    setTimeout: (fn: (...args: unknown[]) => void, ms?: number, ...args: unknown[]) => {
+      const id = setTimeout(fn, ms, ...args);
+      id.unref();
+      return id;
+    },
     clearTimeout,
     URL,
     JSON,

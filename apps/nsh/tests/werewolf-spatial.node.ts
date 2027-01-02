@@ -108,7 +108,6 @@ class SimulatedTabletopRig {
       }
       this.imuWaiters.clear();
     }, 12);
-    (this.tickTimer as ReturnType<typeof setInterval> & { unref?: () => void }).unref?.();
   }
 
   stopPhysics(): void {
@@ -274,7 +273,7 @@ class SimulatedTabletopRig {
         };
       },
       deletePortrait: (idOrUri) => {
-        rig.deletedPortraits.push(idOrUri);
+        this.deletedPortraits.push(idOrUri);
         return true;
       },
       closeSession: (sessionId) => {

@@ -58,7 +58,6 @@ import {
   type NativeActiveTaskSummary,
   type NativeShellOutput,
   type VoiceRuntime,
-  type VoiceTaskCoordinator,
   LOCAL_TTS_PACKS,
   type LocalTtsOpResult,
   type LocalTtsPackId,
@@ -506,7 +505,6 @@ export function createAppStore() {
     }
     applyVoiceConfigSnapshot(resolved as VoiceConfigurationSnapshot);
   };
-  const voiceTaskCoordinator: VoiceTaskCoordinator | undefined = undefined;
   const localTtsState = signal<LocalTtsSnapshot>(INITIAL_LOCAL_TTS_SNAPSHOT);
   const localTtsBusy = signal(false);
   let localTtsNextCallId = 0;
@@ -1229,7 +1227,6 @@ export function createAppStore() {
   let unsubscribeShellOutput: (() => void) | undefined;
   let unsubscribeWorkItems: (() => void) | undefined;
   let unsubscribeScheduleActivity: (() => void) | undefined;
-  const unsubscribeScheduleInteractions: (() => void) | undefined = undefined;
   let scheduleMinuteTimer: ReturnType<typeof setTimeout> | undefined;
   let runtime: NativeRuntime | undefined,
     runtimeClient: RuntimeClient | undefined,
@@ -1582,15 +1579,9 @@ export function createAppStore() {
     stopLocalTtsInternal();
     void stopBodyNow();
     try {
-      const hadVoiceTasks = Boolean(voiceTaskCoordinator?.hasActiveTask);
-      if (hadVoiceTasks) {
-        await voiceTaskCoordinator?.cancelAll(reason);
-      }
-      if (textTaskRunning() || !hadVoiceTasks) {
-        const stopped = await runtime?.cancelForeground(undefined, reason);
-        if (!alive) return;
-        status.set(stopped?.confirmed ? "@looi:runtimeTaskStopped" : "@looi:runtimeStopResultUnverified");
-      }
+      const stopped = await runtime?.cancelForeground(undefined, reason);
+      if (!alive) return;
+      status.set(stopped?.confirmed ? "@looi:runtimeTaskStopped" : "@looi:runtimeStopResultUnverified");
     } catch (error) {
       if (alive) fail(error);
     }
@@ -2380,7 +2371,6 @@ export function createAppStore() {
     unsubscribeShellOutput?.();
     unsubscribeWorkItems?.();
     unsubscribeScheduleActivity?.();
-    unsubscribeScheduleInteractions?.();
     stopDevelopmentPoll();
     unsubscribePlugins?.();
     unsubscribeAppUpdate?.();
@@ -4752,23 +4742,6 @@ export function createAppStore() {
       const cancelReason = "Cancelled by user in Tasks";
       clearInteractionsForTask(taskId);
       try {
-        const managed = voiceTaskCoordinator?.inspect(taskId);
-        if (
-          managed &&
-          (managed.state === "running" ||
-            managed.state === "waiting_user" ||
-            managed.state === "queued")
-        ) {
-          const result = await voiceTaskCoordinator!.cancel(taskId, cancelReason);
-          if (alive) {
-            if (!result.cancelled && status() === "@looi:runtimeAgentIsThinking") {
-              status.set("@looi:runtimeStopResultUnverified");
-            }
-            refreshTaskActivity(true);
-            notify(t(result.cancelled ? "taskLiveCancelledNotice" : "runtimeStopResultUnverified"));
-          }
-          return result.cancelled;
-        }
         const stopped = await runtime.agent.cancelTask(taskId, cancelReason);
         if (alive) {
           if (
@@ -5920,7 +5893,6 @@ export function createAppStore() {
         }
         if (alive) {
           textTaskRunning.set(false);
-          voiceTaskCoordinator?.notifyExternalIdle();
           if (activeSendTaskId) {
             activeTasks.update((items) => items.filter((item) => item.id !== activeSendTaskId));
             clearInteractionsForTask(activeSendTaskId);
@@ -5969,20 +5941,6 @@ export function createAppStore() {
           return;
         }
         clearInteractionsForTask(target.taskId);
-        const managed = voiceTaskCoordinator?.inspect(target.taskId);
-        if (
-          managed &&
-          (managed.state === "running" ||
-            managed.state === "waiting_user" ||
-            managed.state === "queued")
-        ) {
-          try {
-            await voiceTaskCoordinator?.cancel(target.taskId, cancelReason);
-          } catch (error) {
-            if (alive) fail(error);
-          }
-          return;
-        }
         try {
           const stopped = await runtime?.cancelForeground(target.taskId, cancelReason);
           if (alive) {

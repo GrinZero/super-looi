@@ -382,7 +382,7 @@ export class AsrBackend {
     }
 
     const timeout = composeTimeoutSignal(ASR_TIMEOUT_MS, options?.signal);
-    let response: Response;
+    let response: Awaited<ReturnType<typeof globalThis.fetch>>;
     let rawBody = "";
     try {
       try {
