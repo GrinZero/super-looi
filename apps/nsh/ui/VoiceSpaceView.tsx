@@ -162,14 +162,22 @@ export function VoiceSpaceView(props: {
                       }}
                     />
                   </View>
-                  <SwitchRow
-                    variant="flat"
-                    showDivider={false}
-                    testID="wake-auto-turn-toggle"
-                    label={t("voiceWakeAutoTurn")}
-                    checked={state().wakeAutoTurnEnabled !== false}
-                    onChange={(checked) => props.store.setWakeAutoTurnEnabled(checked)}
-                  />
+                  <View class="gap-1">
+                    <SwitchRow
+                      variant="flat"
+                      showDivider={false}
+                      testID="wake-auto-turn-toggle"
+                      label={t("voiceWakeAutoTurn")}
+                      checked={state().wakeAutoTurnEnabled !== false}
+                      onChange={(checked) => props.store.setWakeAutoTurnEnabled(checked)}
+                    />
+                    <Text
+                      testID="wake-auto-turn-prereq-hint"
+                      class="text-muted-foreground text-xs"
+                    >
+                      {t("wakeAutoTurnPrereqHint")}
+                    </Text>
+                  </View>
                 </View>
               </If>
             </View>
