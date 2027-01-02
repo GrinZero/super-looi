@@ -23,8 +23,6 @@ const repo = resolve(app, "../..");
 const config = existsSync(resolve(repo, ".env"))
   ? parseEnv(readFileSync(resolve(repo, ".env"), "utf8"))
   : {};
-// NSH also runs Cargo in its external CLI checkout and generated host projects.
-process.env.CARGO_BUILD_RUSTC_WRAPPER ??= "kache";
 let binary = resolveNsh(config);
 const [command = "check", ...args] = process.argv.slice(2);
 const option = (name: string) => {

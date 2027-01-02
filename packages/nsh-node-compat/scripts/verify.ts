@@ -37,6 +37,36 @@ function looiRuntimeSourcePlugin(): Plugin {
     },
   };
 }
+function resolveCargoArtifactExecutable(
+  stdout: string,
+  targetName: string,
+  fallback: string,
+): string {
+  let executable: string | undefined;
+  for (const line of stdout.split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (!trimmed.startsWith("{")) continue;
+    try {
+      const message = JSON.parse(trimmed) as {
+        reason?: string;
+        target?: { name?: string };
+        executable?: string | null;
+      };
+      if (
+        message.reason === "compiler-artifact" &&
+        message.target?.name === targetName &&
+        typeof message.executable === "string" &&
+        message.executable.length > 0
+      ) {
+        executable = message.executable;
+      }
+    } catch {
+      // Ignore non-JSON diagnostic lines.
+    }
+  }
+  return executable ?? fallback;
+}
+
 const cargo = spawnSync(
   "cargo",
   [
@@ -46,10 +76,21 @@ const cargo = spawnSync(
     join(root, "rust/Cargo.toml"),
     "--bin",
     "qjs_runner",
+    "--message-format=json-render-diagnostics",
   ],
-  { stdio: "inherit" },
+  {
+    stdio: ["ignore", "pipe", "inherit"],
+    encoding: "utf8",
+    maxBuffer: 64 * 1024 * 1024,
+  },
 );
+if (cargo.error) throw cargo.error;
 if (cargo.status !== 0) throw new Error("QuickJS host build failed");
+const qjsRunner = resolveCargoArtifactExecutable(
+  cargo.stdout ?? "",
+  "qjs_runner",
+  join(root, "rust/target/debug/qjs_runner"),
+);
 const tests = process.argv.slice(2).filter((arg) => !arg.startsWith("--"));
 const cases = process.argv.includes("--live")
   ? ["pi-ai-live"]
@@ -74,7 +115,7 @@ const cases = process.argv.includes("--live")
 async function killAtCheckpoint(bundle: string, state: string) {
   await new Promise<void>((resolve, reject) => {
     const child = spawn(
-      join(root, "rust/target/debug/qjs_runner"),
+      qjsRunner,
       [bundle, state, "30000"],
       { env: { PATH: process.env.PATH }, stdio: ["ignore", "pipe", "pipe"] },
     );
@@ -161,7 +202,7 @@ for (const name of cases) {
       runnerEnv.NSH_COMPAT_LIVE_CONFIG = configPath;
     }
     const run = spawnSync(
-      join(root, "rust/target/debug/qjs_runner"),
+      qjsRunner,
       [bundle, join(temp, "state"), "30000"],
       { encoding: "utf8", timeout: 40000, env: runnerEnv },
     );
@@ -201,7 +242,7 @@ if (!tests.length && !process.argv.includes("--live")) {
       if (phase === 1) await killAtCheckpoint(bundle, join(temp, "state"));
       else {
         const run = spawnSync(
-          join(root, "rust/target/debug/qjs_runner"),
+          qjsRunner,
           [bundle, join(temp, "state"), "10000"],
           { encoding: "utf8", timeout: 15000, env: { PATH: process.env.PATH } },
         );
@@ -224,7 +265,7 @@ if (!tests.length && !process.argv.includes("--live")) {
       const bundle = join(temp, "deadline.mjs");
       await writeFile(bundle, source);
       const result = spawnSync(
-        join(root, "rust/target/debug/qjs_runner"),
+        qjsRunner,
         [bundle, join(temp, "state"), "50"],
         { timeout: 2000, encoding: "utf8", env: { PATH: process.env.PATH } },
       );

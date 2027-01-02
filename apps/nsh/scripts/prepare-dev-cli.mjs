@@ -4,8 +4,27 @@ import { existsSync, mkdirSync, readFileSync, copyFileSync, symlinkSync, renameS
 import { dirname, resolve, isAbsolute, basename } from "node:path";
 import { homedir } from "node:os";
 
-/** Extract the built `nsh` executable path from `cargo build --message-format=json*` output. */
-export function resolveCargoBinary(stdout, overlay, target) {
+/** Detect whether the active `cargo` binary is `huacnlee/cargo` (which ignores `--target-dir`). */
+export function isHuacnleeCargo(versionOutput) {
+  if (typeof versionOutput === "string") {
+    return versionOutput.includes("huacnlee/cargo");
+  }
+  const result = spawnSync("cargo", ["--version"], { encoding: "utf8" });
+  return result.status === 0 && String(result.stdout ?? "").includes("huacnlee/cargo");
+}
+
+/** Build `cargo build` args for `nsh-cli`, omitting `--target-dir` on `huacnlee/cargo` to avoid warnings. */
+export function buildNshCliCargoArgs(target, huacnleeCargo = isHuacnleeCargo()) {
+  const args = ["build", "--locked", "-p", "nsh-cli"];
+  if (!huacnleeCargo && target) {
+    args.push("--target-dir", target);
+  }
+  args.push("--message-format=json-render-diagnostics");
+  return args;
+}
+
+/** Extract the built executable path for `targetName` from `cargo build --message-format=json*` output. */
+export function resolveCargoBinary(stdout, overlay, target, targetName = "nsh") {
   let executable;
   for (const line of String(stdout ?? "").split(/\r?\n/)) {
     const trimmed = line.trim();
@@ -14,7 +33,7 @@ export function resolveCargoBinary(stdout, overlay, target) {
       const message = JSON.parse(trimmed);
       if (
         message?.reason === "compiler-artifact" &&
-        message?.target?.name === "nsh" &&
+        message?.target?.name === targetName &&
         typeof message?.executable === "string" &&
         message.executable.length > 0
       ) {
@@ -25,9 +44,10 @@ export function resolveCargoBinary(stdout, overlay, target) {
     }
   }
   if (executable) return executable;
-  const overlayBinary = resolve(overlay, "target/debug/nsh");
+  const overlayBinary = resolve(overlay, "target/debug", targetName);
   if (existsSync(overlayBinary)) return overlayBinary;
-  return resolve(target, "debug/nsh");
+  if (target) return resolve(target, "debug", targetName);
+  return overlayBinary;
 }
 
 /** Validate that a cached dev-cli stamp matches the current overlay and patch digest. */
@@ -89,7 +109,7 @@ export function prepareDevCli(binary, revision) {
   console.log("Preparing NSH development toolchain (first run after patch changes)");
   const cargoStdout = run(
     "cargo",
-    ["build", "--locked", "-p", "nsh-cli", "--target-dir", target, "--message-format=json-render-diagnostics"],
+    buildNshCliCargoArgs(target),
     { cwd: overlay, stdio: ["ignore", "pipe", "inherit"], encoding: "utf8", maxBuffer: 64 * 1024 * 1024 },
   );
   const builtBinary = resolveCargoBinary(cargoStdout, overlay, target);

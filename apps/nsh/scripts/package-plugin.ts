@@ -75,7 +75,6 @@ if (
 ) {
   throw new Error(`Expected a stable optional plugin manifest for ${id}`);
 }
-process.env.CARGO_BUILD_RUSTC_WRAPPER ??= "kache";
 const out = resolve(outputDirectory);
 mkdirSync(out, { recursive: true });
 mkdirSync(join(app, ".nsh"), { recursive: true });
