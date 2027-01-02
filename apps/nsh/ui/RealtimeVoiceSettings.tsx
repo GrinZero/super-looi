@@ -1,10 +1,11 @@
 import { t, translateMessage } from "../i18n";
 import { nativeErrorReason } from "../runtime/messages";
-import { effect, signal, Text, View } from "nsh";
+import { cleanup, effect, signal, Text, View } from "nsh";
 import { AlertDialog, Button, Input } from "nsh/base";
 import type { createAppStore } from "../store";
 import { ActionButton, SelectField } from "./Controls";
 import { readClipboardSecret } from "./clipboard-secret";
+import { ModelStatusBadge } from "./ModelPrimitives";
 import { VoiceInlineIcon } from "./VoiceStagePane";
 import {
   defaultVoiceIdForProvider,
@@ -23,6 +24,21 @@ export function RealtimeVoiceSettings(props: {
   const replacingKey = signal(false);
   const keyError = signal("");
   const savingKey = signal(false);
+  const testingKey = signal(false);
+  const draftVerified = signal(false);
+  let probeAbortController: AbortController | null = null;
+  let probeSeq = 0;
+
+  const abortActiveProbe = () => {
+    probeSeq += 1;
+    if (probeAbortController) {
+      probeAbortController.abort();
+      probeAbortController = null;
+    }
+    testingKey.set(false);
+  };
+
+  cleanup(() => abortActiveProbe());
 
   const editingVoice = signal(false);
   const voiceModeTab = signal<"preset" | "custom">("preset");
@@ -35,11 +51,13 @@ export function RealtimeVoiceSettings(props: {
     const current = props.resetKey();
     if (current !== lastResetKey) {
       lastResetKey = current;
+      abortActiveProbe();
       editingKey.set(null);
       replacingKey.set(false);
       voiceKey.set("");
       showPlainKey.set(false);
       keyError.set("");
+      draftVerified.set(false);
       editingVoice.set(false);
       voiceModeTab.set("preset");
       voiceIdDraft.set("");
@@ -78,9 +96,67 @@ export function RealtimeVoiceSettings(props: {
     return t("voiceSaveKeyBtn");
   };
 
+  const voiceVerification = () => props.store.voiceVerification(props.store.voiceProviderId());
+  const isVoiceVerified = () => {
+    if (draftVerified()) return true;
+    if (!props.store.voiceConfigured()) return false;
+    return voiceVerification().status === "verified";
+  };
+  const inlineVoiceError = () => {
+    if (keyError()) return translateMessage(keyError());
+    const verification = voiceVerification();
+    if (verification.status === "failed" && verification.error) {
+      return translateMessage(verification.error);
+    }
+    return "";
+  };
+
+  const testVoiceConnection = async (useSavedKey = false) => {
+    const draftKey = useSavedKey ? "" : voiceKey().trim();
+    if (!props.store.ready() || savingKey() || testingKey()) return;
+    if (!useSavedKey && !draftKey && !props.store.voiceConfigured()) return;
+    abortActiveProbe();
+    const seq = probeSeq;
+    const controller = new AbortController();
+    probeAbortController = controller;
+    testingKey.set(true);
+    keyError.set("");
+    draftVerified.set(false);
+    try {
+      const result = await props.store.testVoiceConnection(
+        {
+          providerId: props.store.voiceProviderId(),
+          ...(draftKey ? { apiKey: draftKey } : {}),
+        },
+        { signal: controller.signal },
+      );
+      if (seq !== probeSeq || controller.signal.aborted) return;
+      if (result.ok) {
+        keyError.set("");
+        if (draftKey) draftVerified.set(true);
+      } else {
+        draftVerified.set(false);
+        keyError.set(result.reason || "@looi:couldNotSaveVoiceSettings");
+      }
+    } catch (cause) {
+      if (seq !== probeSeq || controller.signal.aborted) return;
+      draftVerified.set(false);
+      keyError.set(nativeErrorReason(cause) || "@looi:couldNotSaveVoiceSettings");
+    } finally {
+      if (probeAbortController === controller) {
+        probeAbortController = null;
+      }
+      if (seq === probeSeq) {
+        testingKey.set(false);
+      }
+    }
+  };
+
   const saveVoiceKey = async () => {
     const trimmed = voiceKey().trim();
     if (!props.store.ready() || !trimmed || savingKey()) return;
+    abortActiveProbe();
+    draftVerified.set(false);
     savingKey.set(true);
     try {
       await props.store.configureVoice(trimmed);
@@ -125,6 +201,8 @@ export function RealtimeVoiceSettings(props: {
   const pasteKeyFromClipboard = async () => {
     const text = await readClipboardSecret(props.store);
     if (!text) return;
+    abortActiveProbe();
+    draftVerified.set(false);
     voiceKey.set(text);
     keyError.set("");
   };
@@ -185,10 +263,19 @@ export function RealtimeVoiceSettings(props: {
       {/* Active Provider Credential Status Bar */}
       <View class="min-h-10 border-t border-border pt-2 flex-row items-center justify-between gap-2">
         <View class="flex-row items-center gap-2 flex-1 min-w-0">
-          <View class={props.store.voiceConfigured() ? "w-2 h-2 rounded-full bg-verified shrink-0" : "w-2 h-2 rounded-full bg-warning shrink-0"} />
-          <Text class={props.store.voiceConfigured() ? "text-verified text-xs font-semibold shrink-0" : "text-muted-foreground text-xs font-medium shrink-0"}>
-            {props.store.voiceConfigured() ? t("voiceConfiguredBadge") : t("voiceUnconfiguredBadge")}
-          </Text>
+          <If
+            when={isVoiceVerified()}
+            else={
+              <If
+                when={props.store.voiceConfigured()}
+                else={<ModelStatusBadge tone="muted" label={t("voiceUnconfiguredBadge")} />}
+              >
+                <ModelStatusBadge tone="warning" label={t("savedUnverified")} />
+              </If>
+            }
+          >
+            <ModelStatusBadge tone="verified" label={t("connectionVerified")} />
+          </If>
           <If when={props.store.voiceConfigured() && Boolean(props.store.voiceKeyHint())}>
             <Text class="text-muted-foreground text-xs font-mono flex-1 min-w-0" style={{ numberOfLines: 1 }}>
               {`· ${props.store.voiceKeyHint()}`}
@@ -200,11 +287,13 @@ export function RealtimeVoiceSettings(props: {
           hitSlop={6}
           onPress={() => {
             if (keyDrawerOpen()) {
+              abortActiveProbe();
               editingKey.set(false);
               replacingKey.set(false);
               voiceKey.set("");
               showPlainKey.set(false);
               keyError.set("");
+              draftVerified.set(false);
             } else {
               editingKey.set(true);
               replacingKey.set(!props.store.voiceConfigured());
@@ -218,6 +307,12 @@ export function RealtimeVoiceSettings(props: {
         </Button>
       </View>
 
+      <If when={!keyDrawerOpen() && Boolean(inlineVoiceError())}>
+        <Text role="alert" testID="voice-test-error" class="text-destructive text-xs">
+          {inlineVoiceError()}
+        </Text>
+      </If>
+
       {/* Flattened Key Management Drawer */}
       <If when={keyDrawerOpen()}>
         <View class="pt-1 pb-1 gap-2.5">
@@ -230,11 +325,18 @@ export function RealtimeVoiceSettings(props: {
                     <Text class="text-muted-foreground text-xs">{t("voiceKeySecurityHint")}</Text>
                     <Text class="text-foreground text-xs font-mono font-semibold">{props.store.voiceKeyHint() || "••••••••••••"}</Text>
                   </View>
-                  <View class="px-2 py-0.5 rounded-full bg-muted border border-border flex-row items-center gap-1.5">
-                    <View class="w-1.5 h-1.5 rounded-full bg-verified" />
-                    <Text class="text-verified text-xs font-medium">{t("voiceCredentialsSaved")}</Text>
-                  </View>
+                  <If
+                    when={isVoiceVerified()}
+                    else={<ModelStatusBadge tone="warning" label={t("savedUnverified")} />}
+                  >
+                    <ModelStatusBadge tone="verified" label={t("connectionVerified")} />
+                  </If>
                 </View>
+                <If when={Boolean(inlineVoiceError())}>
+                  <Text role="alert" testID="voice-test-error" class="text-destructive text-xs">
+                    {inlineVoiceError()}
+                  </Text>
+                </If>
                 <View class="flex-row items-center justify-end gap-2 pt-2 border-t border-border">
                   <ActionButton
                     label={t("voiceClearKey")}
@@ -244,13 +346,30 @@ export function RealtimeVoiceSettings(props: {
                     onPress={() => void confirmClearVoiceKey()}
                   />
                   <ActionButton
+                    label={
+                      testingKey()
+                        ? t("testingConnection")
+                        : !isVoiceVerified() && Boolean(inlineVoiceError())
+                          ? t("retryTest")
+                          : t("testConnection")
+                    }
+                    testID="test-saved-voice-btn"
+                    kind="quiet"
+                    compact={true}
+                    busy={testingKey()}
+                    disabled={!props.store.ready() || testingKey()}
+                    onPress={() => void testVoiceConnection(true)}
+                  />
+                  <ActionButton
                     label={t("voiceReplaceKey")}
                     testID="replace-voice-key-btn"
                     compact={true}
                     onPress={() => {
+                      abortActiveProbe();
                       replacingKey.set(true);
                       voiceKey.set("");
                       keyError.set("");
+                      draftVerified.set(false);
                     }}
                   />
                 </View>
@@ -273,7 +392,12 @@ export function RealtimeVoiceSettings(props: {
                 testID="voice-key"
                 accessibilityLabel="API Key"
                 value={voiceKey()}
-                onChange={(e) => { voiceKey.set(e.value); keyError.set(""); }}
+                onChange={(e) => {
+                  abortActiveProbe();
+                  voiceKey.set(e.value);
+                  keyError.set("");
+                  draftVerified.set(false);
+                }}
                 masked={!showPlainKey()}
                 placeholder={t("enterProviderKey", { provider: props.store.voiceProviderLabel() })}
                 autoCorrect={false}
@@ -282,14 +406,33 @@ export function RealtimeVoiceSettings(props: {
                 onSubmit={saveVoiceKey}
                 class="min-h-11 rounded-xl border border-input bg-background px-3.5 text-foreground text-xs font-mono focus:border-ring focus-visible:ring-2 focus-visible:ring-ring"
               />
-              <If when={keyError()}>
-                <Text role="alert" class="text-destructive text-xs">{translateMessage(keyError())}</Text>
+              <If when={Boolean(inlineVoiceError())}>
+                <Text role="alert" testID="voice-test-error" class="text-destructive text-xs">
+                  {inlineVoiceError()}
+                </Text>
               </If>
               <View class="flex-row items-center justify-end gap-2">
                 <ActionButton
                   label={t("cancel")}
                   compact={true}
-                  onPress={() => { replacingKey.set(false); editingKey.set(false); voiceKey.set(""); showPlainKey.set(false); keyError.set(""); }}
+                  onPress={() => {
+                    abortActiveProbe();
+                    replacingKey.set(false);
+                    editingKey.set(false);
+                    voiceKey.set("");
+                    showPlainKey.set(false);
+                    keyError.set("");
+                    draftVerified.set(false);
+                  }}
+                />
+                <ActionButton
+                  label={testingKey() ? t("testingConnection") : t("testConnection")}
+                  testID="test-voice-btn"
+                  kind="quiet"
+                  compact={true}
+                  busy={testingKey()}
+                  disabled={!props.store.ready() || savingKey() || testingKey() || !voiceKey().trim()}
+                  onPress={() => void testVoiceConnection(false)}
                 />
                 <ActionButton
                   label={saveKeyButtonLabel()}

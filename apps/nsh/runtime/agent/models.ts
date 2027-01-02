@@ -19,7 +19,8 @@ import {
 } from "@super-looi/runtime/agent/tiered-models";
 import type { UserActionRef } from "@super-looi/contracts";
 import { uiMessage } from "../messages.js";
-import { chooseConnectedModelId, type OnlineModel } from "../model-list.js";
+import { chooseConnectedModelId, OnlineModelFetchError, type OnlineModel } from "../model-list.js";
+import { redactSecret } from "../openai-setup.js";
 import type { UiActionGuard, Vault } from "../vault.js";
 import {
   applyClearTierModel,
@@ -38,10 +39,17 @@ import {
   doesRemovingCredentialAffectMain,
   fetchOnlineModelsForProvider,
   prepareSaveApiKeyInput,
+  probeOnlineModelsForCredentials,
   recordCustomProviderModelIfUnknown,
 } from "./model-vault-ops.js";
 import { LlmOAuthFlow } from "./oauth.js";
-import type { LlmCatalogSnapshot, LlmModelStreamConfig, LlmOAuthUiEvent } from "./types.js";
+import type {
+  LlmCatalogSnapshot,
+  LlmConnectionTestInput,
+  LlmConnectionTestResult,
+  LlmModelStreamConfig,
+  LlmOAuthUiEvent,
+} from "./types.js";
 
 type MutableModels = ReturnType<typeof createLooiModelsRegistry>;
 
@@ -296,6 +304,106 @@ export class LlmModelManager {
     return collectVaultSecrets(this.store.readEnvelope());
   }
 
+  private redactProbeMessage(message: string, extraSecret?: string): string {
+    let scrubbed = message;
+    if (extraSecret) {
+      scrubbed = redactSecret(scrubbed, extraSecret);
+    }
+    for (const secret of this.secretValues()) {
+      scrubbed = redactSecret(scrubbed, secret);
+    }
+    return scrubbed.replace(/\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{8,}/gi, "$1 [redacted]");
+  }
+
+  async testConnection(
+    input: LlmConnectionTestInput,
+    options: { signal?: AbortSignal; fetcher?: typeof fetch } = {},
+  ): Promise<LlmConnectionTestResult> {
+    const providerId = input.providerId;
+    const rawKey = input.apiKey?.trim();
+    let channel: LlmChannelSpec;
+    let prepared: ReturnType<typeof prepareSaveApiKeyInput>;
+    try {
+      channel = this.findChannel(providerId);
+      const envelope = this.store.readEnvelope();
+      const effectiveCustom =
+        providerId === "custom" ? (input.custom ?? envelope.custom) : undefined;
+      prepared = prepareSaveApiKeyInput({
+        providerId,
+        apiKey: input.apiKey,
+        modelId: input.modelId,
+        custom: effectiveCustom,
+        channel,
+        existingCred: envelope.credentials[providerId],
+      });
+    } catch (error) {
+      const reason = this.redactProbeMessage(
+        error instanceof Error ? error.message : String(error),
+        rawKey,
+      );
+      return {
+        ok: false,
+        providerId,
+        stage: "llm.test.validate",
+        code: "ERR_VALIDATION",
+        reason,
+      };
+    }
+
+    const secretToRedact =
+      prepared.nextCred.type === "api_key" ? prepared.nextCred.key : rawKey;
+    try {
+      const models = await probeOnlineModelsForCredentials({
+        providerId,
+        nextCred: prepared.nextCred,
+        validatedCustom: prepared.validatedCustom,
+        channel,
+        registry: this.registry,
+        hasDraftApiKey: Boolean(rawKey),
+        signal: options.signal,
+        fetcher: options.fetcher,
+      });
+      options.signal?.throwIfAborted();
+      return {
+        ok: true,
+        providerId,
+        models,
+      };
+    } catch (error) {
+      if (options.signal?.aborted) {
+        return {
+          ok: false,
+          providerId,
+          stage: "llm.test.request",
+          code: "ERR_ABORTED",
+          reason: this.redactProbeMessage(
+            error instanceof Error ? error.message : "Aborted",
+            secretToRedact,
+          ),
+        };
+      }
+      if (error instanceof OnlineModelFetchError) {
+        return {
+          ok: false,
+          providerId,
+          stage: error.stage,
+          code: error.code,
+          reason: this.redactProbeMessage(error.message, secretToRedact),
+        };
+      }
+      return {
+        ok: false,
+        providerId,
+        stage: "llm.test.request",
+        code: "ERR_NETWORK",
+        reason: this.redactProbeMessage(
+          error instanceof Error ? error.message : "@looi:runtimeCouldNotLoadOnlineModels",
+          secretToRedact,
+        ),
+      };
+    }
+  }
+
   snapshot(): LlmCatalogSnapshot {
     return buildLlmCatalogSnapshot({
       envelope: this.store.readEnvelope(),
@@ -332,10 +440,9 @@ export class LlmModelManager {
     } catch (error) {
       if (signal?.aborted) throw error;
       if (this.modelFetchVersions.get(providerId) === version) {
-        this.modelFetchErrors.set(
-          providerId,
-          error instanceof Error ? error.message : "@looi:runtimeCouldNotLoadOnlineModels",
-        );
+        const rawMessage =
+          error instanceof Error ? error.message : "@looi:runtimeCouldNotLoadOnlineModels";
+        this.modelFetchErrors.set(providerId, this.redactProbeMessage(rawMessage));
       }
     }
     const snap = this.snapshot();

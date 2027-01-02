@@ -51,12 +51,16 @@ import {
 import { createTimeoutError } from "./timeout.js";
 import { pcm16Rms } from "./audio-pipeline.js";
 import type { PluginTurnContextBlock } from "../plugins/shared-types.js";
+import { redactSecret } from "../openai-setup.js";
 import type {
   FastPathAudioEvent,
   VoiceAudioPort,
+  VoiceConnectionTestInput,
+  VoiceConnectionTestResult,
   VoiceConversationSnapshot,
   VoiceProactiveNotice,
   VoiceRuntimeOptions,
+  VoiceSocket,
   VoiceState,
 } from "./types.js";
 
@@ -776,6 +780,208 @@ export class VoiceRuntime {
       this.contextLedger.record(trimmed);
     }
     this.session?.updateContextNote(this.contextLedger.render(), syncActiveSession);
+  }
+
+  /**
+   * Zero-billing connection probe: performs a naked WebSocket upgrade via
+   * `protocol.connectTarget(apiKey)` and closes the socket immediately on open
+   * without sending `session.create`, `session.update`, or audio frames, and
+   * without mutating stored credentials or active voice sessions.
+   */
+  async testConnection(
+    input: VoiceConnectionTestInput = {},
+    options: { signal?: AbortSignal; timeoutMs?: number } = {},
+  ): Promise<VoiceConnectionTestResult> {
+    const providerId = input.providerId?.trim() || this.providerId;
+    if (this.closed) {
+      return {
+        ok: false,
+        providerId,
+        stage: "voice.test.validate",
+        code: "ERR_VOICE_CLOSED",
+        reason: "@looi:runtimeVoiceClosed",
+      };
+    }
+
+    const redact = (text: string, secret?: string): string => {
+      let scrubbed = text;
+      if (secret) scrubbed = redactSecret(scrubbed, secret);
+      if (this.options.redactSecrets) scrubbed = this.options.redactSecrets(scrubbed);
+      return scrubbed.replace(/\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{8,}/gi, "$1 [redacted]");
+    };
+
+    const protocol =
+      providerId === this.providerId
+        ? this.protocol
+        : providerId === "cascaded"
+          ? undefined
+          : createVoiceProtocol({ providerId });
+    if (!protocol) {
+      return {
+        ok: false,
+        providerId,
+        stage: "voice.test.validate",
+        code: "ERR_UNSUPPORTED_PROVIDER",
+        reason: "@looi:runtimeUnsupportedVoiceProvider",
+      };
+    }
+
+    let apiKey: string;
+    if (input.apiKey !== undefined && input.apiKey.trim() !== "") {
+      const raw = input.apiKey;
+      if (raw.length > 8192 || /[\r\n]/.test(raw)) {
+        return {
+          ok: false,
+          providerId,
+          stage: "voice.test.validate",
+          code: "ERR_INVALID_API_KEY",
+          reason: "@looi:runtimeEnterAValidVoiceApiKey",
+        };
+      }
+      apiKey = raw.trim();
+    } else {
+      apiKey = this.credentials.resolveApiKey(providerId);
+      if (!apiKey) {
+        return {
+          ok: false,
+          providerId,
+          stage: "voice.test.validate",
+          code: "ERR_MISSING_API_KEY",
+          reason: "@looi:runtimeEnterAValidVoiceApiKey",
+        };
+      }
+    }
+
+    let target: { url: string; headers: Record<string, string> };
+    try {
+      target = protocol.connectTarget(apiKey);
+    } catch (error) {
+      return {
+        ok: false,
+        providerId,
+        stage: "voice.test.validate",
+        code: "ERR_INVALID_TARGET",
+        reason: redact(error instanceof Error ? error.message : String(error), apiKey),
+      };
+    }
+
+    if (options.signal?.aborted) {
+      return {
+        ok: false,
+        providerId,
+        stage: "voice.test.connect",
+        code: "ERR_ABORTED",
+        reason: "Aborted",
+      };
+    }
+
+    const timeoutMs = options.timeoutMs ?? 10_000;
+    let settled = false;
+    let timedOut = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let onAbort: (() => void) | undefined;
+
+    let rawConnect: Promise<VoiceSocket>;
+    try {
+      rawConnect = this.options.connect(target.url, { headers: { ...target.headers } });
+    } catch (error) {
+      rawConnect = Promise.reject(error);
+    }
+
+    try {
+      const socket = await new Promise<VoiceSocket>((resolve, reject) => {
+        timer = setTimeout(() => {
+          if (settled) return;
+          settled = true;
+          timedOut = true;
+          reject(createTimeoutError("voice.test.connect", `Connection timed out after ${timeoutMs}ms`));
+        }, timeoutMs);
+
+        onAbort = () => {
+          if (settled) return;
+          settled = true;
+          const err = new Error("Aborted");
+          err.name = "AbortError";
+          reject(err);
+        };
+        options.signal?.addEventListener("abort", onAbort, { once: true });
+
+        rawConnect.then(
+          (sock) => {
+            if (settled) {
+              void sock.close().catch(() => {});
+              return;
+            }
+            settled = true;
+            resolve(sock);
+          },
+          (error) => {
+            if (settled) return;
+            settled = true;
+            reject(error);
+          },
+        );
+      });
+
+      // Immediately close the naked socket after handshake — zero session/audio frames written.
+      await socket.close().catch(() => {});
+      if (options.signal?.aborted) {
+        return {
+          ok: false,
+          providerId,
+          stage: "voice.test.connect",
+          code: "ERR_ABORTED",
+          reason: "Aborted",
+        };
+      }
+      return { ok: true, providerId };
+    } catch (error) {
+      if (options.signal?.aborted) {
+        return {
+          ok: false,
+          providerId,
+          stage: "voice.test.connect",
+          code: "ERR_ABORTED",
+          reason: redact(error instanceof Error ? error.message : "Aborted", apiKey),
+        };
+      }
+      if (timedOut) {
+        return {
+          ok: false,
+          providerId,
+          stage: "voice.test.connect",
+          code: "ETIMEDOUT",
+          reason: "@looi:connectionTestTimedOut",
+        };
+      }
+      const errObj = error as { code?: unknown; status?: unknown; cause?: { code?: unknown } } | null;
+      const statusMatch =
+        error instanceof Error ? /\b([45]\d{2})\b/.exec(error.message)?.[1] : undefined;
+      const code =
+        typeof errObj?.status === "number"
+          ? errObj.status
+          : statusMatch
+            ? Number(statusMatch)
+            : typeof errObj?.cause?.code === "string" || typeof errObj?.cause?.code === "number"
+              ? errObj.cause.code
+              : typeof errObj?.code === "string" || typeof errObj?.code === "number"
+                ? errObj.code
+                : "ERR_VOICE_CONNECT";
+      const reason = redact(
+        error instanceof Error ? error.message : String(error),
+        apiKey,
+      );
+      return {
+        ok: false,
+        providerId,
+        stage: "voice.test.connect",
+        code,
+        reason: reason || String(code),
+      };
+    } finally {
+      if (timer) clearTimeout(timer);
+      if (onAbort) options.signal?.removeEventListener("abort", onAbort);
+    }
   }
 
   /**

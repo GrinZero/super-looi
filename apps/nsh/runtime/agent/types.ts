@@ -83,6 +83,27 @@ export type LlmOAuthUiEvent =
   | { kind: "awaiting_callback"; message: string; placeholder: string }
   | { kind: "progress"; message: string };
 
+export interface LlmConnectionTestInput {
+  providerId: string;
+  apiKey?: string;
+  modelId?: string;
+  custom?: CustomEndpointConfig;
+}
+
+export type LlmConnectionTestResult =
+  | {
+      readonly ok: true;
+      readonly providerId: string;
+      readonly models: ReadonlyArray<{ readonly id: string; readonly name: string }>;
+    }
+  | {
+      readonly ok: false;
+      readonly providerId: string;
+      readonly stage: string;
+      readonly code: string | number;
+      readonly reason: string;
+    };
+
 export interface LlmModelStreamConfig {
   modelsRegistry: NonNullable<PiExecutorConfig["modelsRegistry"]>;
   providerId: string;

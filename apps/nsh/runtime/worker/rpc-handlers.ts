@@ -15,6 +15,40 @@ import {
 import { verifyOpenAiApiKey } from "../openai-setup.js";
 import { emitEvent, type WorkerRuntimeServer } from "./server.js";
 
+const activeConnectionProbes = new Map<string, AbortController>();
+
+function beginConnectionProbe(probeId: unknown): {
+  signal: AbortSignal;
+  cleanup: () => void;
+} {
+  const id = typeof probeId === "string" && probeId.trim() ? probeId.trim() : "";
+  const controller = new AbortController();
+  if (id) {
+    activeConnectionProbes.get(id)?.abort();
+    activeConnectionProbes.set(id, controller);
+  }
+  return {
+    signal: controller.signal,
+    cleanup: () => {
+      if (id && activeConnectionProbes.get(id) === controller) {
+        activeConnectionProbes.delete(id);
+      }
+    },
+  };
+}
+
+function cancelConnectionProbe(probeId: unknown): { ok: true } {
+  const id = typeof probeId === "string" && probeId.trim() ? probeId.trim() : "";
+  if (id) {
+    const controller = activeConnectionProbes.get(id);
+    if (controller) {
+      activeConnectionProbes.delete(id);
+      controller.abort();
+    }
+  }
+  return { ok: true };
+}
+
 /** Shared emitter for `tasks.step` and `tasks.interaction` used by `agent.run` and Intelligent UI submit continuations. */
 export function emitAgentTaskStepEvent(
   event: { taskId?: string; interaction?: unknown },
@@ -211,6 +245,16 @@ export async function dispatchWorkerRpc(
       return runtime.agent.models.snapshot();
     case "models.refreshModels":
       return await runtime.agent.models.refreshModels(String(params.providerId));
+    case "models.testConnection": {
+      const probe = beginConnectionProbe(params.probeId);
+      try {
+        return await runtime.agent.models.testConnection(params.input, { signal: probe.signal });
+      } finally {
+        probe.cleanup();
+      }
+    }
+    case "models.cancelTestConnection":
+      return cancelConnectionProbe(params.probeId);
     case "models.saveApiKey":
       return await runtime.agent.models.saveApiKey(params.input, action());
     case "models.selectActive":
@@ -284,6 +328,16 @@ export async function dispatchWorkerRpc(
       await voice.configure(params.input);
       return publishVoiceConfig();
     }
+    case "voice.testConnection": {
+      const probe = beginConnectionProbe(params.probeId);
+      try {
+        return await voice.testConnection(params.input, { signal: probe.signal });
+      } finally {
+        probe.cleanup();
+      }
+    }
+    case "voice.cancelTestConnection":
+      return cancelConnectionProbe(params.probeId);
     case "voice.clearCredentials": {
       await voice.clearCredentials();
       return publishVoiceConfig();

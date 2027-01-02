@@ -24,6 +24,20 @@ import {
 import { isFreshVoiceError, VOICE_ERROR_NOTIFY_OPTIONS } from "./store-voice-error";
 export { INITIAL_LLM_SNAPSHOT };
 export type { ActiveToast, ToastTone, ToastScope };
+
+export type ConnectionVerificationStatus =
+  | "idle"
+  | "testing"
+  | "verified"
+  | "unverified"
+  | "failed";
+
+export interface ConnectionVerificationState {
+  status: ConnectionVerificationStatus;
+  error?: string;
+  stage?: string;
+  code?: string | number;
+}
 import { voiceProviderLabel } from "./ui/doubao-voices";
 import { clearDynamicFaceRecipe, registerDynamicFaceRecipe } from "./ui/face-recipes";
 import { decisionProviders } from "./runtime/decision-catalog";
@@ -449,6 +463,35 @@ export function createAppStore() {
   const voiceKeyHint = signal("");
   const voiceProviderId = signal("doubao");
   const voiceId = signal("");
+  const providerVerification = signal<Record<string, ConnectionVerificationState>>({});
+  const voiceVerification = signal<Record<string, ConnectionVerificationState>>({});
+  const setProviderVerification = (
+    providerId: string,
+    next: ConnectionVerificationState | undefined,
+  ) => {
+    providerVerification.update((prev) => {
+      const updated = { ...prev };
+      if (next) updated[providerId] = next;
+      else delete updated[providerId];
+      return updated;
+    });
+  };
+  const setVoiceVerification = (
+    providerId: string,
+    next: ConnectionVerificationState | undefined,
+  ) => {
+    voiceVerification.update((prev) => {
+      const updated = { ...prev };
+      if (next) updated[providerId] = next;
+      else delete updated[providerId];
+      return updated;
+    });
+  };
+  const scrubStoreSecret = (message: string, secret?: string): string => {
+    let scrubbed = message;
+    if (secret) scrubbed = redactSecret(scrubbed, secret);
+    return scrubbed.replace(/\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{8,}/gi, "$1 [redacted]");
+  };
   const cascadedConfig = signal<CascadedVoiceConfigurationSnapshot>(DEFAULT_CASCADED_CONFIG_SNAPSHOT);
   const cascadedModels = signal<CascadedModelsSnapshot | null>(null);
   const cascadedStage = signal<CascadedStageState>(DEFAULT_CASCADED_STAGE);
@@ -3156,15 +3199,101 @@ export function createAppStore() {
     llm: () => localizedLlm(),
     oauth: () => ({ ...oauthFlow(), instructions: translateMessage(oauthFlow().instructions), error: translateMessage(oauthFlow().error) }),
     isProviderModelsRefreshing: (providerId: string) => (modelRefreshCounts()[providerId] ?? 0) > 0,
+    providerVerification: (providerId: string): ConnectionVerificationState => {
+      const state = providerVerification()[providerId];
+      if (!state) return { status: "idle" };
+      return {
+        ...state,
+        ...(state.error ? { error: translateMessage(state.error) } : {}),
+      };
+    },
+    async testProviderConnection(
+      input: Parameters<NativeRuntime["agent"]["models"]["testConnection"]>[0],
+      options?: { signal?: AbortSignal },
+    ) {
+      if (!runtime) {
+        return {
+          ok: false as const,
+          providerId: input.providerId,
+          stage: "llm.test.validate",
+          code: "ERR_NOT_READY",
+          reason: "@looi:runtimeLocalStorageIsNotReady",
+        };
+      }
+      const testingSaved = !input.apiKey?.trim();
+      if (testingSaved) {
+        setProviderVerification(input.providerId, { status: "testing" });
+      }
+      try {
+        const result = await runtime.agent.models.testConnection(input, options);
+        if (options?.signal?.aborted) return result;
+        if (testingSaved) {
+          if (result.ok) {
+            setProviderVerification(input.providerId, { status: "verified" });
+          } else {
+            setProviderVerification(input.providerId, {
+              status: "failed",
+              error: scrubStoreSecret(result.reason, input.apiKey?.trim()),
+              stage: result.stage,
+              code: result.code,
+            });
+          }
+        }
+        return result;
+      } catch (error) {
+        const reason = scrubStoreSecret(
+          error instanceof Error ? error.message : String(error),
+          input.apiKey?.trim(),
+        );
+        if (testingSaved && !options?.signal?.aborted) {
+          setProviderVerification(input.providerId, {
+            status: "failed",
+            error: reason,
+            stage: "llm.test.request",
+            code: "ERR_NETWORK",
+          });
+        }
+        return {
+          ok: false as const,
+          providerId: input.providerId,
+          stage: "llm.test.request",
+          code: options?.signal?.aborted ? "ERR_ABORTED" : "ERR_NETWORK",
+          reason,
+        };
+      }
+    },
     async refreshProviderModels(providerId: string) {
       if (!runtime) return;
       modelRefreshCounts.set({ ...modelRefreshCounts(), [providerId]: (modelRefreshCounts()[providerId] ?? 0) + 1 });
       try {
-        llmSnapshot.set(await runtime.agent.models.refreshModels(providerId));
-      } catch {
+        const snap = await runtime.agent.models.refreshModels(providerId);
+        llmSnapshot.set(snap);
+        const channel = snap.brands
+          .flatMap((brand) => brand.channels)
+          .find((ch) => ch.providerId === providerId);
+        if (channel && (channel.hasApiKey || channel.hasOAuth)) {
+          if (channel.modelsFetched && !channel.modelsError) {
+            setProviderVerification(providerId, { status: "verified" });
+          } else if (channel.modelsError) {
+            setProviderVerification(providerId, {
+              status: "failed",
+              error: scrubStoreSecret(channel.modelsError),
+            });
+          }
+        }
+      } catch (error) {
         llmSnapshot.set(runtime.agent.models.snapshot());
+        const reason = scrubStoreSecret(
+          error instanceof Error ? error.message : "@looi:runtimeCouldNotLoadOnlineModels",
+        );
+        setProviderVerification(providerId, {
+          status: "failed",
+          error: reason,
+          stage: "llm.models.refresh",
+          code: "ERR_REFRESH_MODELS",
+        });
       } finally {
-        modelRefreshCounts.set({ ...modelRefreshCounts(), [providerId]: modelRefreshCounts()[providerId] - 1 });
+        modelRefreshCounts.set({ ...modelRefreshCounts(), [providerId]: Math.max(0, (modelRefreshCounts()[providerId] ?? 1) - 1) });
       }
     },
     async saveProviderApiKey(
@@ -3173,6 +3302,7 @@ export function createAppStore() {
       if (!runtime) throw new Error("@looi:runtimeLocalStorageIsNotReady");
       const snap = await runtime.agent.models.saveApiKey(input, action());
       llmSnapshot.set(snap);
+      setProviderVerification(input.providerId, { status: "unverified" });
       decisionSettings.set(runtime.decision.snapshot());
       const refreshedVoice = voice?.refreshCredentials(canAutoStandby(), input.providerId);
       if (refreshedVoice) syncVoiceConfig(refreshedVoice);
@@ -3181,9 +3311,8 @@ export function createAppStore() {
         voiceConfiguredProviders.set({});
         voiceKeyHint.set("");
       }
-      if (input.providerId !== "custom") {
-        await api.refreshProviderModels(input.providerId);
-      }
+      // Non-blocking post-save verification probe for all providers including "custom".
+      void api.refreshProviderModels(input.providerId);
       status.set("@looi:runtimeStandingBy");
       notify("@looi:runtimeModelSettingsSavedAndApplied");
     },
@@ -3365,6 +3494,7 @@ export function createAppStore() {
           action(),
         );
         llmSnapshot.set(snap);
+        setProviderVerification(providerId, undefined);
         decisionSettings.set(runtime.decision.snapshot());
         const refreshedVoice = voice?.refreshCredentials(canAutoStandby(), providerId);
         if (refreshedVoice) syncVoiceConfig(refreshedVoice);
@@ -3805,18 +3935,101 @@ export function createAppStore() {
       voice?.interrupt();
       void stopBodyNow();
     },
+    voiceVerification: (providerId = voiceProviderId()): ConnectionVerificationState => {
+      const state = voiceVerification()[providerId];
+      if (!state) return { status: "idle" };
+      return {
+        ...state,
+        ...(state.error ? { error: translateMessage(state.error) } : {}),
+      };
+    },
+    async testVoiceConnection(
+      input: { providerId?: string; apiKey?: string } = {},
+      options?: { signal?: AbortSignal },
+    ) {
+      const targetProviderId = input.providerId?.trim() || voiceProviderId();
+      if (!voice) {
+        return {
+          ok: false as const,
+          providerId: targetProviderId,
+          stage: "voice.test.validate",
+          code: "ERR_NOT_READY",
+          reason: "@looi:runtimeVoiceIsNotReady",
+        };
+      }
+      const testingSaved = !input.apiKey?.trim();
+      if (testingSaved) {
+        setVoiceVerification(targetProviderId, { status: "testing" });
+      }
+      try {
+        const result = await voice.testConnection(
+          { providerId: targetProviderId, ...(input.apiKey?.trim() ? { apiKey: input.apiKey.trim() } : {}) },
+          options,
+        );
+        if (options?.signal?.aborted) return result;
+        if (testingSaved) {
+          if (result.ok) {
+            setVoiceVerification(targetProviderId, { status: "verified" });
+          } else {
+            setVoiceVerification(targetProviderId, {
+              status: "failed",
+              error: scrubStoreSecret(result.reason, input.apiKey?.trim()),
+              stage: result.stage,
+              code: result.code,
+            });
+          }
+        }
+        return result;
+      } catch (error) {
+        const reason = scrubStoreSecret(
+          error instanceof Error ? error.message : String(error),
+          input.apiKey?.trim(),
+        );
+        if (testingSaved && !options?.signal?.aborted) {
+          setVoiceVerification(targetProviderId, {
+            status: "failed",
+            error: reason,
+            stage: "voice.test.connect",
+            code: "ERR_VOICE_CONNECT",
+          });
+        }
+        return {
+          ok: false as const,
+          providerId: targetProviderId,
+          stage: "voice.test.connect",
+          code: options?.signal?.aborted ? "ERR_ABORTED" : "ERR_VOICE_CONNECT",
+          reason,
+        };
+      }
+    },
     configureVoice(key: string): Promise<void> | void {
       if (!voice) throw new Error("@looi:runtimeVoiceIsNotReady");
       stopLocalTtsInternal();
+      const targetProviderId = voiceProviderId();
+      setVoiceVerification(targetProviderId, { status: "unverified" });
       const next = voice.configure(key) as unknown as
         | VoiceConfigurationSnapshot
         | Promise<VoiceConfigurationSnapshot>
         | void;
-      return syncVoiceConfig(next ?? voice.configuration());
+      const synced = syncVoiceConfig(next ?? voice.configuration());
+      // Non-blocking post-save verification probe after credentials persist.
+      const triggerProbe = () => {
+        if (alive && targetProviderId !== "cascaded") {
+          void api.testVoiceConnection({ providerId: targetProviderId });
+        }
+      };
+      if (synced && typeof synced === "object" && "then" in synced) {
+        return synced.then(() => {
+          triggerProbe();
+        });
+      }
+      triggerProbe();
+      return synced;
     },
     clearVoiceCredentials(): Promise<void> | void {
       if (!voice) throw new Error("@looi:runtimeVoiceIsNotReady");
       stopLocalTtsInternal();
+      setVoiceVerification(voiceProviderId(), undefined);
       const next = voice.clearCredentials() as unknown as
         | VoiceConfigurationSnapshot
         | Promise<VoiceConfigurationSnapshot>

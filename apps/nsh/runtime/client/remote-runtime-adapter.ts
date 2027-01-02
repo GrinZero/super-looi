@@ -628,6 +628,33 @@ export function createRemoteRuntimeBridge(
         },
         refreshModels: (providerId: string) =>
           client.call("models.refreshModels", { providerId }),
+        testConnection: async (input: any, options?: { signal?: AbortSignal }) => {
+          const probeId = options?.signal
+            ? `llm_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`
+            : undefined;
+          const onAbort = () => {
+            if (probeId) {
+              void client.call("models.cancelTestConnection", { probeId }).catch(() => {});
+            }
+          };
+          if (options?.signal) {
+            if (options.signal.aborted) {
+              return {
+                ok: false,
+                providerId: String(input?.providerId ?? ""),
+                stage: "llm.test.request",
+                code: "ERR_ABORTED",
+                reason: "Aborted",
+              };
+            }
+            options.signal.addEventListener("abort", onAbort, { once: true });
+          }
+          try {
+            return await client.call("models.testConnection", { input, probeId });
+          } finally {
+            options?.signal?.removeEventListener("abort", onAbort);
+          }
+        },
         saveApiKey: (input: any, action: any) =>
           client.call("models.saveApiKey", { input, action }),
         selectActive: (input: any, action: any) =>
@@ -1031,6 +1058,33 @@ export function createRemoteRuntimeBridge(
     interrupt: () => client.call("voice.interrupt", {}),
     selectProvider: (providerId: string) => client.call("voice.selectProvider", { providerId }).then(cacheVoiceConfig),
     configure: (input: any) => client.call("voice.configure", { input }).then(cacheVoiceConfig),
+    testConnection: async (input?: any, options?: { signal?: AbortSignal }) => {
+      const probeId = options?.signal
+        ? `voice_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`
+        : undefined;
+      const onAbort = () => {
+        if (probeId) {
+          void client.call("voice.cancelTestConnection", { probeId }).catch(() => {});
+        }
+      };
+      if (options?.signal) {
+        if (options.signal.aborted) {
+          return {
+            ok: false,
+            providerId: String(input?.providerId ?? ""),
+            stage: "voice.test.connect",
+            code: "ERR_ABORTED",
+            reason: "Aborted",
+          };
+        }
+        options.signal.addEventListener("abort", onAbort, { once: true });
+      }
+      try {
+        return await client.call("voice.testConnection", { input, probeId });
+      } finally {
+        options?.signal?.removeEventListener("abort", onAbort);
+      }
+    },
     clearCredentials: (providerId: string) =>
       client.call("voice.clearCredentials", { providerId }).then(cacheVoiceConfig),
     configureVoiceId: (voiceId: string) => client.call("voice.configureVoiceId", { voiceId }).then(cacheVoiceConfig),
