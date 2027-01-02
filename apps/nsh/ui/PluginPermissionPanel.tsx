@@ -13,8 +13,8 @@ export function PluginPermissionPanel(props: {
   const english = () => props.locale === "en-US";
   const admin = () => props.request?.actor === "admin";
   effect(() => {
-    props.request?.key;
-    props.request?.url;
+    void props.request?.key;
+    void props.request?.url;
     copied.set(false);
     error.set("");
   });

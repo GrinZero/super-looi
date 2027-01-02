@@ -361,7 +361,7 @@ test("tiered bindings: cross-provider main/subagent/small, affectedTiersForPlugi
 });
 
 test("single-provider zero-config: installed preview, dynamic per-tier recommendations, online refresh adaptation, and plugin catalog consistency", async (t) => {
-  const { agent, mountPlugin, action } = createHarness(t);
+  const { agent, mountPlugin } = createHarness(t);
 
   // Install all 5 plugins first and verify every declared recommended model ID exists in that channel's static model catalog
   await mountPlugin(createProviderOpenAiDefinition());

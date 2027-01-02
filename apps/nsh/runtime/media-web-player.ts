@@ -129,7 +129,7 @@ export class MediaWebPlayerBroker {
   setAudioFocus(next: MediaAudioFocus): void {
     if (this.closed || this.focus === next) return;
     this.focus = next;
-    for (const listener of [...this.focusListeners]) {
+    for (const listener of Array.from(this.focusListeners)) {
       try {
         listener(next);
       } catch {}
@@ -164,7 +164,7 @@ export class MediaWebPlayerBroker {
       this.presenceOwnerPluginId = pluginId;
       this.presence = { ...next };
     }
-    for (const listener of [...this.presenceListeners]) {
+    for (const listener of Array.from(this.presenceListeners)) {
       try {
         listener(this.presence);
       } catch {}
@@ -203,7 +203,7 @@ export class MediaWebPlayerBroker {
 
   dispatchControlAction(action: MediaPlayerControlAction): void {
     if (this.closed) return;
-    for (const listener of [...this.controlListeners]) {
+    for (const listener of Array.from(this.controlListeners)) {
       try {
         listener(action);
       } catch {}
@@ -226,7 +226,7 @@ export class MediaWebPlayerBroker {
         this.loginPending = false;
         this.syncPolling();
       }
-      for (const listener of [...this.eventListeners]) {
+      for (const listener of Array.from(this.eventListeners)) {
         try {
           listener(event);
         } catch {}

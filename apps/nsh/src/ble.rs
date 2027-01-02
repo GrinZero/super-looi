@@ -252,7 +252,7 @@ pub(super) fn characteristic_key_from_uuid(uuid_or_key: &str) -> Option<&'static
 
 pub(super) fn decode_hex(raw: &str) -> Result<Vec<u8>, String> {
     let clean: String = raw.chars().filter(|c| !c.is_whitespace()).collect();
-    if clean.is_empty() || clean.len() % 2 != 0 {
+    if clean.is_empty() || !clean.len().is_multiple_of(2) {
         return Err("Invalid BLE hex payload length".into());
     }
     let mut bytes = Vec::with_capacity(clean.len() / 2);
@@ -320,10 +320,10 @@ impl LooiBle {
     /// Stop an active BLE scan.
     pub fn stop_scan(&mut self) {
         platform::stop_scan();
-        if let Ok(mut state) = self.shared.lock() {
-            if state.state == "scanning" {
-                state.state = "disconnected";
-            }
+        if let Ok(mut state) = self.shared.lock()
+            && state.state == "scanning"
+        {
+            state.state = "disconnected";
         }
     }
 
@@ -356,11 +356,11 @@ impl LooiBle {
             state.generation
         };
         if let Err(err) = platform::connect(&self.shared, generation, &target_id) {
-            if let Ok(mut state) = self.shared.lock() {
-                if state.generation == generation {
-                    state.state = "error";
-                    state.error = err.clone();
-                }
+            if let Ok(mut state) = self.shared.lock()
+                && state.generation == generation
+            {
+                state.state = "error";
+                state.error = err.clone();
             }
             return Err(err);
         }
@@ -519,9 +519,11 @@ mod tests {
 
     #[test]
     fn generation_isolation_and_undock_emergency_stop_invariant() {
-        let mut state = BleState::default();
-        state.generation = 1;
-        state.state = "connecting";
+        let mut state = BleState {
+            generation: 1,
+            state: "connecting",
+            ..Default::default()
+        };
 
         // Stale generation callbacks are ignored
         assert!(!state.on_connected(0, "old-id", "Old LOOI"));

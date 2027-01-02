@@ -232,7 +232,7 @@ export class GitHubPlugin implements PluginRuntime<GitHubPluginCommand, GitHubPl
       }
 
       if (this.pendingDispatches.size > 0) {
-        await Promise.allSettled([...this.pendingDispatches]);
+        await Promise.allSettled(this.pendingDispatches);
       }
 
       if (reason !== "app_shutdown") {

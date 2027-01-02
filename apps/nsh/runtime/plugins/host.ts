@@ -1263,8 +1263,8 @@ export class PluginHost {
   setForegroundActive(active: boolean): void {
     if (this.closing || this.foregroundActive === active) return;
     this.foregroundActive = active;
-    for (const [pluginId, bucket] of [...this.foregroundListeners.entries()]) {
-      for (const listener of [...bucket]) {
+    for (const [pluginId, bucket] of Array.from(this.foregroundListeners.entries())) {
+      for (const listener of Array.from(bucket)) {
         try {
           listener(active);
         } catch (error) {

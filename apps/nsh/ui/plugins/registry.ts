@@ -83,7 +83,7 @@ export async function syncInstalledPluginUis(
   entries: ReadonlyArray<{ readonly id: string; readonly digest: string }>,
 ): Promise<void> {
   const keep = new Set(entries.map((entry) => entry.id));
-  for (const id of [...loadedDigests.keys()]) {
+  for (const id of Array.from(loadedDigests.keys())) {
     if (!keep.has(id)) {
       unregisterPluginUiModule(id);
     }

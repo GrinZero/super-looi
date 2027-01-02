@@ -8,7 +8,7 @@ import { enqueueLocalPcm } from "../local-tts.js";
 import type { ResolvedTtsTarget, TtsBackend } from "./cascaded/tts.js";
 import { createTrailingSilencePcm24k } from "./cascaded/tts-audio.js";
 import type { VoiceCredentialStore } from "./credentials.js";
-import { MossTtsError, MOSS_TTS_STAGE, synthesizeMossTtsStream } from "./moss-tts.js";
+import { MossTtsError, synthesizeMossTtsStream } from "./moss-tts.js";
 import type { RealtimeProtocolAdapter } from "./protocol.js";
 import type { VoiceAudioPort } from "./types.js";
 

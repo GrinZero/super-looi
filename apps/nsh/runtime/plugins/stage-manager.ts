@@ -148,7 +148,7 @@ export class PluginStageManager {
     }
     const listeners = this.hostExitListeners.get(pluginId);
     if (listeners && listeners.size > 0) {
-      for (const listener of [...listeners]) {
+      for (const listener of Array.from(listeners)) {
         try {
           listener();
         } catch {

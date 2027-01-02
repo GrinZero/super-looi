@@ -17,7 +17,6 @@ import { IconButton } from "../../../ui/Controls";
 import type { PluginViewContext } from "../../../ui/plugins/ui-contracts";
 import {
   WEREWOLF_PHASE_LABELS,
-  WEREWOLF_PRESET_LABELS,
   WEREWOLF_ROLE_HINTS,
   WEREWOLF_ROLE_LABELS,
   WEREWOLF_ROLES,
@@ -2211,7 +2210,7 @@ export function WerewolfNightActionBody(props: {
         </If>
 
         <If
-          when={activeRole() === "seer" && !Boolean(prompt()?.seerResult)}
+          when={activeRole() === "seer" && !prompt()?.seerResult}
         >
           <View class="flex-row items-center justify-end shrink-0">
             <Button

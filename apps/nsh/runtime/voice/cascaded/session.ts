@@ -1,7 +1,7 @@
 import { describeTool } from "@super-looi/runtime/agent/tool-inventory";
 import { randomUUID } from "node:crypto";
 import type { ConversationLanguage } from "@super-looi/runtime/agent/language";
-import type { Observation, TraceContext, VoiceConversationMessage } from "@super-looi/runtime/telemetry";
+import type { VoiceConversationMessage } from "@super-looi/runtime/telemetry";
 import {
   CascadedSessionTraceTracker,
   describeCascadedTurnFailure,
@@ -16,7 +16,7 @@ import { isTurnScopedVoiceStage, nativeAudioFailure } from "../failure.js";
 import type { VoiceSession, VoiceSessionStatePatch } from "../session.js";
 import type { VoiceToolDefinition } from "../tools/definitions.js";
 import type { CascadedAudioEvent, FastPathAudioEvent, VoiceProactiveNotice } from "../types.js";
-import { AsrBackend, CascadedStageError, isAbortError } from "./asr.js";
+import { AsrBackend, CascadedStageError } from "./asr.js";
 import { BargeInController } from "./barge-in.js";
 import { prewarmCascadedLlm } from "./llm-turn.js";
 import { formatTruncatedTurnNote } from "./playback-ledger.js";

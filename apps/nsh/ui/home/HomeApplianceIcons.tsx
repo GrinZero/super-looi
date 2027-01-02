@@ -2,7 +2,6 @@ import { Canvas, token, View } from "nsh";
 import { Button } from "nsh/base";
 import type { ApplianceIconKind } from "@super-looi/home-devices";
 import { ActionIcon } from "./HomeActionIcons";
-import { resolveToneColor, type IconTone } from "./home-icon-tone";
 
 /**
  * Semantic 24x24 Canvas vector icon for each of the smart home appliance categories,

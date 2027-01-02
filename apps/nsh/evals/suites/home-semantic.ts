@@ -144,7 +144,7 @@ async function createAnonymizedHomeRuntime(fixture: AnonymizedFixtureFile) {
 
   for (const r of fixture.records) {
     const attrs: Record<string, unknown> = {
-      ...(r.snapshot?.attributes ?? {}),
+      ...r.snapshot?.attributes,
     };
     if (r.domain === "light") {
       const modes: string[] = [];

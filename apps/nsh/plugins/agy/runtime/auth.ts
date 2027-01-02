@@ -24,7 +24,10 @@ export const AGY_STORAGE_KEYS = {
 } as const;
 
 const UNAUTHENTICATED_RE = /not logged in|unauthenticated|authentication required|sign in|login required/i;
-const AUTH_URL_RE = /https:\/\/(?:accounts\.google\.com|antigravity\.google)\/[^\s\u001b"'>)]+(?=[\s\u001b"'>)])/;
+const ESC = String.fromCharCode(0x1b);
+const AUTH_URL_RE = new RegExp(
+  `https://(?:accounts\\.google\\.com|antigravity\\.google)/[^\\s${ESC}"'>)]+(?=[\\s${ESC}"'>)])`,
+);
 const CODE_PROMPT_RE = /(?:paste|enter|input).{0,24}(?:authorization\s+|auth\s+|verification\s+)?code|enter code/i;
 
 export async function fetchGeminiModels(

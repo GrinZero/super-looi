@@ -16,8 +16,10 @@ export const CLOUD_TASK_ID_RE = /^[a-zA-Z0-9_-]{4,128}$/;
 export const APPROVAL_WAITING_RE = /waiting for approval or user input/i;
 const MAX_ACTIVITIES = 24;
 
+const ANSI_CSI_RE = new RegExp(`${String.fromCharCode(0x1b)}\\[[0-?]*[ -/]*[@-~]`, "g");
+
 export const plainTerminalText = (text: string): string =>
-  text.replace(/\u001b\[[0-?]*[ -/]*[@-~]/g, "");
+  text.replace(ANSI_CSI_RE, "");
 
 export const receiptSucceeded = (receipt: CliReceipt): boolean =>
   receipt.state === "exited" && receipt.exitCode === 0 && !receipt.failure;

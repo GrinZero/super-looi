@@ -161,10 +161,10 @@ impl Shell<'_> {
         } else {
             None
         };
-        if let (Some(r), Some(t)) = (&c.redirect, &target) {
-            if matches!(r.op, RedirectOp::Input(_)) {
-                input = self.read(t)?;
-            }
+        if let (Some(r), Some(t)) = (&c.redirect, &target)
+            && matches!(r.op, RedirectOp::Input(_))
+        {
+            input = self.read(t)?;
         }
         let mut out = match &c.inner {
             CommandInner::Subshell(l) => {
@@ -205,16 +205,16 @@ impl Shell<'_> {
                 }
             }
         };
-        if let (Some(r), Some(t)) = (&c.redirect, target) {
-            if let RedirectOp::Output(ref op) = r.op {
-                let op = if *op == RedirectOpOutput::Append {
-                    "append"
-                } else {
-                    "write"
-                };
-                self.fs(op, &t, json!({"data":out.stdout.as_bytes()}))?;
-                out.stdout.clear();
-            }
+        if let (Some(r), Some(t)) = (&c.redirect, target)
+            && let RedirectOp::Output(ref op) = r.op
+        {
+            let op = if *op == RedirectOpOutput::Append {
+                "append"
+            } else {
+                "write"
+            };
+            self.fs(op, &t, json!({"data":out.stdout.as_bytes()}))?;
+            out.stdout.clear();
         }
         Ok(out)
     }
@@ -365,12 +365,11 @@ impl Shell<'_> {
                 continue;
             }
             let relative = path.strip_prefix(&format!("{root}/")).unwrap_or(&path);
-            if let Some(glob) = &glob {
-                if !glob.is_match(relative)
-                    && !glob.is_match(path.rsplit('/').next().unwrap_or(&path))
-                {
-                    continue;
-                }
+            if let Some(glob) = &glob
+                && !glob.is_match(relative)
+                && !glob.is_match(path.rsplit('/').next().unwrap_or(&path))
+            {
+                continue;
             }
             if self.ignored(&path, false)? {
                 continue;

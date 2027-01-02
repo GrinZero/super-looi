@@ -27,7 +27,7 @@ import {
 } from "../tools/intelligent-ui.js";
 import type { VoiceToolHost } from "../tools/types.js";
 import type { VoiceAudioPort, VoiceProactiveNotice, VoiceTaskBridge } from "../types.js";
-import { CascadedStageError, isAbortError } from "./asr.js";
+import { CascadedStageError } from "./asr.js";
 import { generateThinkingTonePcm24k, sanitizeSpeakableText, SpeechChunker } from "./chunker.js";
 import { runCascadedLlmTurn, type CascadedLlmTurnResult, type RunCascadedLlmTurnOptions } from "./llm-turn.js";
 import { TurnPlaybackLedger } from "./playback-ledger.js";

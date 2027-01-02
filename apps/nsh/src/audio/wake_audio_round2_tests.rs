@@ -391,6 +391,6 @@ fn r7_shared_wake_ring_try_lock_never_blocks_callback_and_8khz_aec_bounds_never_
     ring.push_if_enabled(&vec![321i16; 72_000 * 2], 2);
     let snap = ring.extract_wake_window_and_set_origin(None, None, 16_000, 16_000);
     assert_eq!(snap.sample_rate, 48_000);
-    assert!(snap.speech_ch0.iter().any(|&s| s == 321));
-    assert!(!snap.speech_ch0.iter().any(|&s| s == 999));
+    assert!(snap.speech_ch0.contains(&321));
+    assert!(!snap.speech_ch0.contains(&999));
 }

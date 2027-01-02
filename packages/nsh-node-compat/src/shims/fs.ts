@@ -225,7 +225,8 @@ function pumpFdToStream(
     if (!stream.destroyed) stream.push(null);
   } finally {
     if (options?.autoClose !== false) {
-      onClose ? onClose() : closeSync(fd);
+      if (onClose) onClose();
+      else closeSync(fd);
     }
   }
 }

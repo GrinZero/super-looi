@@ -31,7 +31,6 @@ export function VoiceStagePane(props: {
   const isPreviewing = () => state().purpose === "preview";
   const active = () => ["connecting", "listening", "speaking"].includes(state().phase);
   const connected = () => ["listening", "speaking"].includes(state().phase);
-  const inConversation = () => active() && !isPreviewing();
   const showLiveSubtitles = () => shouldShowVoiceStageSubtitles(state());
   const hasTranscriptHistory = () =>
     conversationMessages().length > 0 || showLiveSubtitles();

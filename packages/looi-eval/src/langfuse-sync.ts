@@ -124,7 +124,7 @@ async function requestJson<T = Record<string, unknown>>(
       headers: {
         Authorization: options.authHeader,
         "Content-Type": "application/json",
-        ...(options.extraHeaders ?? {}),
+        ...options.extraHeaders,
       },
       ...(options.body !== undefined ? { body: JSON.stringify(options.body) } : {}),
     });

@@ -2,8 +2,6 @@
 // Single source of truth matching `sherpa-onnx-kws-zipformer-zh-en-3M-2025-12-20/tokens.txt`.
 
 pub const VOCAB_SIZE: usize = 263;
-pub const BLK_ID: u16 = 0;
-pub const SOS_EOS_ID: u16 = 1;
 pub const UNK_ID: u16 = 2;
 pub const SH_ID: u16 = 139;
 pub const S_ID: u16 = 138;

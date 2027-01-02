@@ -231,7 +231,7 @@ class TraceMetaPropagatorProcessor implements SpanProcessor {
       (typeof attrs["langfuse.session.id"] === "string" && attrs["langfuse.session.id"]) ||
       existing?.sessionId;
 
-    const mergedExperiment: Record<string, string> = { ...(existing?.experimentAttrs ?? {}) };
+    const mergedExperiment: Record<string, string> = { ...existing?.experimentAttrs };
     for (const key of EXPERIMENT_PROPAGATION_KEYS) {
       const val = attrs[key];
       if (typeof val === "string" && val.length > 0) {

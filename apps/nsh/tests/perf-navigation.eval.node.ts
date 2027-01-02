@@ -612,7 +612,6 @@ let capturedAiBridge: {
   releaseBroadcast?: (pluginId: string) => void;
 } | undefined;
 let mockedLlmSnap = createMockRuntimeSnapshot();
-let activeLooiRuntime: Record<string, unknown> | undefined;
 
 const looiRuntimeMock = {
   developmentHost: false,
@@ -770,7 +769,6 @@ const looiRuntimeMock = {
         snapshot: () => ({ active: "openai", profiles: [{ id: "openai", model: "gpt-4o-mini", hasKey: true }] }),
       },
     };
-    activeLooiRuntime = rt;
     return rt;
   },
 };
@@ -1020,7 +1018,6 @@ registerHooks({
     if (url.startsWith("file://") && url.endsWith("/store-models.ts")) {
       const filePath = fileURLToPath(url);
       const src = readFileSync(filePath, "utf8");
-      const wrapped = `${src}\nconst __origList = listSelectableTierModels;\nexport const __instrumentedList = (...args) => { globalThis.__PERF_STATS__.listSelectableCalls += 1; return __origList(...args); };\n`;
       // Keep direct export wrapped via replacement
       const patched = src.replace("export function listSelectableTierModels(", "function __origListSelectableTierModels(") +
         "\nexport function listSelectableTierModels(snapshot: LlmCatalogSnapshot) { (globalThis as any).__PERF_STATS__.listSelectableCalls += 1; return __origListSelectableTierModels(snapshot); }\n";

@@ -33,7 +33,7 @@ export function TaskLiveBanner(props: {
   const canSteer = computed(() => props.task.state === "running" && Boolean(props.onSteer));
 
   effect(() => {
-    props.task.id;
+    void props.task.id;
     draft.set("");
     steering.set(false);
   });

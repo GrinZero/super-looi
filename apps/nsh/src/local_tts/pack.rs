@@ -218,10 +218,7 @@ pub struct InspectedPack {
     pub manifest_error: Option<String>,
 }
 
-#[cfg_attr(
-    not(any(target_os = "ios", target_os = "android", test)),
-    allow(dead_code)
-)]
+#[cfg_attr(not(any(target_os = "ios", target_os = "android")), allow(dead_code))]
 #[derive(Clone, Debug)]
 pub enum ResolvedPackFiles {
     Vits {
@@ -242,10 +239,7 @@ pub enum ResolvedPackFiles {
     },
 }
 
-#[cfg_attr(
-    not(any(target_os = "ios", target_os = "android", test)),
-    allow(dead_code)
-)]
+#[cfg_attr(not(any(target_os = "ios", target_os = "android")), allow(dead_code))]
 #[derive(Clone, Debug)]
 pub struct ResolvedPack {
     pub id: String,
@@ -838,17 +832,24 @@ pub fn normalize_raw_files_base_url(trimmed_url: &str) -> Option<String> {
     Some(without_manifest.to_owned())
 }
 
+pub struct PackDownloadContext {
+    pub progress: Arc<Mutex<DownloadProgress>>,
+    pub cancel: Arc<AtomicBool>,
+    pub cancel_notify: Arc<Notify>,
+}
+
 async fn download_single_file(
     client: &reqwest::Client,
     url: &str,
     auth_token: Option<&str>,
     dest: &Path,
     expected_sha256: Option<&str>,
-    progress: &Arc<Mutex<DownloadProgress>>,
     base_downloaded: u64,
-    cancel: &Arc<AtomicBool>,
-    cancel_notify: &Arc<Notify>,
+    ctx: &PackDownloadContext,
 ) -> Result<u64, TtsError> {
+    let progress = &ctx.progress;
+    let cancel = &ctx.cancel;
+    let cancel_notify = &ctx.cancel_notify;
     let mut request = client.get(url);
     if let Some(token) = auth_token {
         request = request.bearer_auth(token);
@@ -971,9 +972,7 @@ async fn download_and_stage_raw_files(
     spec: PackSpec,
     base_url: String,
     auth_token: Option<&str>,
-    progress: Arc<Mutex<DownloadProgress>>,
-    cancel: Arc<AtomicBool>,
-    cancel_notify: Arc<Notify>,
+    ctx: PackDownloadContext,
 ) -> Result<StagedPack, TtsError> {
     let staging = tts_dir.join(format!(".{}.staging", spec.id));
     let _ = fs::remove_dir_all(&staging);
@@ -1012,10 +1011,8 @@ async fn download_and_stage_raw_files(
             auth_token,
             &dest,
             expected_sha,
-            &progress,
             cumulative_bytes,
-            &cancel,
-            &cancel_notify,
+            &ctx,
         )
         .await?;
         cumulative_bytes = cumulative_bytes.saturating_add(written);
@@ -1051,10 +1048,13 @@ pub async fn download_and_stage_pack(
     url: String,
     expected_sha256: Option<String>,
     bearer_token: Option<String>,
-    progress: Arc<Mutex<DownloadProgress>>,
-    cancel: Arc<AtomicBool>,
-    cancel_notify: Arc<Notify>,
+    ctx: PackDownloadContext,
 ) -> Result<StagedPack, TtsError> {
+    let PackDownloadContext {
+        progress,
+        cancel,
+        cancel_notify,
+    } = ctx;
     let spec = pack_spec(&pack_id).ok_or_else(|| {
         TtsError::new(
             "local_tts.pack.download",
@@ -1115,9 +1115,11 @@ pub async fn download_and_stage_pack(
             spec,
             raw_base_url,
             auth_token,
-            progress,
-            cancel,
-            cancel_notify,
+            PackDownloadContext {
+                progress,
+                cancel,
+                cancel_notify,
+            },
         )
         .await;
     }

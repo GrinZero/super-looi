@@ -97,9 +97,9 @@ const STOP_PHRASES = [
   "wait",
 ] as const;
 
-const CLAUSE_SPLIT_RE = /[，。！？、；：""''（）()【】\[\]{}<>《》~·…—.,!?;:"'`/\\|@#$%^&*+=_]+/;
+const CLAUSE_SPLIT_RE = /[，。！？、；：""''（）()【】[\]{}<>《》~·…—.,!?;:"'`/\\|@#$%^&*+=_]+/;
 const WHITESPACE_RE = /\s+/g;
-const NON_LATIN_RE = /[^\u0000-\u007f]/;
+const NON_LATIN_RE = /\P{ASCII}/u;
 
 interface MatchEntry {
   readonly phrase: string;

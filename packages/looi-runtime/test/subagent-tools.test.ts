@@ -147,7 +147,6 @@ test("1. Default subagent receives coding/exploration baseline, reads files, dis
 
   const executedTools: string[] = [];
   const subagentToolSnapshots: string[][] = [];
-  let mainTurn = 0;
   let subTurn = 0;
 
   const executor = createHarness({
@@ -250,7 +249,6 @@ test("2. Explicit allowedTools activates named builtin + deferred plugin tools i
   const root = mkdtempSync(join(tmpdir(), "looi-subagent-allowlist-"));
   const executedTools: string[] = [];
   const subagentToolSnapshots: string[][] = [];
-  let mainTurn = 0;
   let subTurn = 0;
 
   const executor = createHarness({

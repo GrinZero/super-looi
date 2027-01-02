@@ -169,12 +169,11 @@ impl RuntimeCoordinator {
 
         let (spawn_gen, ready_rx) = {
             let mut guard = self.state.lock().unwrap();
-            if guard.status == "running" {
-                if let Some(ref handle) = guard.handle {
-                    if handle.alive.load(Ordering::Acquire) {
-                        return Ok(());
-                    }
-                }
+            if guard.status == "running"
+                && let Some(ref handle) = guard.handle
+                && handle.alive.load(Ordering::Acquire)
+            {
+                return Ok(());
             }
             let explicit = source_override.is_some()
                 || (hot_reloaded_source.is_none() && guard.explicit_source);

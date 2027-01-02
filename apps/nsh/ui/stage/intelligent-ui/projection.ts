@@ -207,7 +207,7 @@ export function createTreeProjection(): TreeProjection {
   };
 
   const pruneRemoved = (liveIds: Set<string>): void => {
-    for (const id of [...slots.keys()]) {
+    for (const id of Array.from(slots.keys())) {
       if (!liveIds.has(id)) {
         slots.delete(id);
       }

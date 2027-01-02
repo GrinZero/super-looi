@@ -39,7 +39,6 @@ import {
   lifecycle,
   locale,
   openUrl,
-  platform,
   reduceMotion,
   setColorScheme,
   signal,
@@ -67,7 +66,6 @@ import {
   type LocalTtsSnapshot,
   type LocalTtsSpeakOptions,
   type LocalTtsSpeakResult,
-  type VoiceMemoryObserver,
   type VoiceExpressionRequest,
   type VoiceExpressionResult,
   type CanonicalFaceExpression,
@@ -105,7 +103,6 @@ import {
   type PluginSnapshot,
   type PluginStagePresentation,
   type ResumableStageView,
-  type NativeStep,
   type NativeTask,
   type NativeTaskPage,
   type UiAction,
@@ -124,7 +121,6 @@ import {
   type UpdateScheduleRuleInput,
   type NativePermissionStatusResult,
   type NativeScheduleExactAlarmStatus,
-  type NativeScheduleHost,
   type CreateWorkItemInput,
   type UpdateWorkItemInput,
   type WorkItem,
@@ -510,7 +506,7 @@ export function createAppStore() {
     }
     applyVoiceConfigSnapshot(resolved as VoiceConfigurationSnapshot);
   };
-  let voiceTaskCoordinator: VoiceTaskCoordinator | undefined;
+  const voiceTaskCoordinator: VoiceTaskCoordinator | undefined = undefined;
   const localTtsState = signal<LocalTtsSnapshot>(INITIAL_LOCAL_TTS_SNAPSHOT);
   const localTtsBusy = signal(false);
   let localTtsNextCallId = 0;
@@ -524,17 +520,6 @@ export function createAppStore() {
     localTtsActiveCallIds.clear();
     localTtsBusy.set(false);
     localTts?.stop();
-  };
-  let voiceMemoryObserver: VoiceMemoryObserver | undefined;
-  const stopVoiceSessionMotion = () => {
-    if (!alive || !runtime) return;
-    void runtime.wakeOrientation.preempt("voice_stop").catch(() => {});
-    void runtime.body
-      .stopNonPluginMotion()
-      .then((next) => {
-        if (alive) syncBodyStatus(next);
-      })
-      .catch(() => {});
   };
   const activeSpace = signal<AppSpace>("face");
   const plugins = signal<PluginSnapshot[]>([]);
@@ -1244,7 +1229,7 @@ export function createAppStore() {
   let unsubscribeShellOutput: (() => void) | undefined;
   let unsubscribeWorkItems: (() => void) | undefined;
   let unsubscribeScheduleActivity: (() => void) | undefined;
-  let unsubscribeScheduleInteractions: (() => void) | undefined;
+  const unsubscribeScheduleInteractions: (() => void) | undefined = undefined;
   let scheduleMinuteTimer: ReturnType<typeof setTimeout> | undefined;
   let runtime: NativeRuntime | undefined,
     runtimeClient: RuntimeClient | undefined,

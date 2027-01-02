@@ -223,10 +223,10 @@ async fn end_to_end_two_peer_str0m_video_audio_datachannel_reconfigure_close() {
                                     bytes: data.data.to_vec(),
                                     is_keyframe: data.is_keyframe(),
                                 });
-                            } else if data.mid == offer_audio_mid {
-                                if let Ok(pcm_48k) = opus_dec.decode_to_48k(&data.data) {
-                                    let _ = offer_obs_tx.try_send(OffererObs::AudioPcm48k(pcm_48k));
-                                }
+                            } else if data.mid == offer_audio_mid
+                                && let Ok(pcm_48k) = opus_dec.decode_to_48k(&data.data)
+                            {
+                                let _ = offer_obs_tx.try_send(OffererObs::AudioPcm48k(pcm_48k));
                             }
                         }
                         Event::Closed => return,
@@ -246,8 +246,8 @@ async fn end_to_end_two_peer_str0m_video_audio_datachannel_reconfigure_close() {
                     }
                 }
                 recv = offer_socket.recv_from(&mut buf) => {
-                    if let Ok((n, source)) = recv && n > 0 {
-                        if let Ok(contents) = buf[..n].try_into() {
+                    if let Ok((n, source)) = recv && n > 0
+                        && let Ok(contents) = buf[..n].try_into() {
                             let _ = offer_rtc.handle_input(Input::Receive(
                                 Instant::now(),
                                 Receive {
@@ -258,7 +258,6 @@ async fn end_to_end_two_peer_str0m_video_audio_datachannel_reconfigure_close() {
                                 },
                             ));
                         }
-                    }
                 }
                 maybe_cmd = offer_cmd_rx.recv() => {
                     let Some(cmd) = maybe_cmd else { return; };
@@ -455,18 +454,17 @@ async fn end_to_end_two_peer_str0m_video_audio_datachannel_reconfigure_close() {
     let mut got_teleop = false;
     let teleop_deadline = Instant::now() + Duration::from_secs(3);
     while !got_teleop && Instant::now() < teleop_deadline {
-        if let Some(ev) = answerer.next_event(Some("sess-e2e".to_owned()), 200).await {
-            if let WebRtcEvent::Teleop {
+        if let Some(ev) = answerer.next_event(Some("sess-e2e".to_owned()), 200).await
+            && let WebRtcEvent::Teleop {
                 session_id,
                 payload_json,
                 payload,
             } = ev
-            {
-                assert_eq!(session_id, "sess-e2e");
-                assert_eq!(payload_json, drive_msg);
-                assert_eq!(payload.unwrap()["type"], "servo.drive");
-                got_teleop = true;
-            }
+        {
+            assert_eq!(session_id, "sess-e2e");
+            assert_eq!(payload_json, drive_msg);
+            assert_eq!(payload.unwrap()["type"], "servo.drive");
+            got_teleop = true;
         }
     }
     assert!(

@@ -1,4 +1,4 @@
-import { safeAreaInsets, Scroll, signal, Text, View } from "nsh";
+import { Scroll, signal, Text, View } from "nsh";
 import { t, translateMessage } from "../i18n";
 import type { createAppStore } from "../store";
 import { CascadedVoiceSettings } from "./CascadedVoiceSettings";
@@ -15,7 +15,6 @@ export function VoiceSpaceView(props: {
   rightInset?: () => number;
   onOpenTranscript?: () => void;
 }) {
-  const insets = safeAreaInsets();
   const rightPadding = () => props.rightInset?.() ?? 0;
   const providerResetSeq = signal(0);
   const choosingProvider = signal(false);

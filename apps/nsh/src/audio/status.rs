@@ -16,7 +16,7 @@ impl VoiceAudio {
             });
         }
         if sample_rate != pcm::PLAYBACK_RATE
-            || pcm.len() % 2 != 0
+            || !pcm.len().is_multiple_of(2)
             || pcm.len() > pcm::MAX_PLAYBACK_SAMPLES * 2
         {
             return Err("Expected bounded 24000 Hz mono PCM16LE".into());
@@ -31,7 +31,9 @@ impl VoiceAudio {
                 return Err("Voice playback queue is full".into());
             }
             buffers.playback.extend(
-                pcm.chunks_exact(2)
+                pcm.as_chunks::<2>()
+                    .0
+                    .iter()
                     .map(|s| i16::from_le_bytes([s[0], s[1]])),
             );
             buffers.pending_samples += sample_count;

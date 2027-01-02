@@ -40,8 +40,10 @@ impl VoiceAudio {
         self.native.take();
         self.capture = false;
         if let Ok(mut buffers) = self.shared.lock() {
-            let mut next = AudioBuffers::default();
-            next.wake_doa_enabled = self.wake_doa_enabled;
+            let mut next = AudioBuffers {
+                wake_doa_enabled: self.wake_doa_enabled,
+                ..Default::default()
+            };
             next.bind_webrtc_tap(&self.webrtc_tap);
             *buffers = next;
         }
@@ -76,8 +78,10 @@ impl VoiceAudio {
         // Completion handlers from a stopped session retain its old buffers;
         // they can never decrement a subsequent session's playback counters.
         let old_shared = self.shared.clone();
-        let mut init_buffers = AudioBuffers::default();
-        init_buffers.wake_doa_enabled = self.wake_doa_enabled;
+        let mut init_buffers = AudioBuffers {
+            wake_doa_enabled: self.wake_doa_enabled,
+            ..Default::default()
+        };
         init_buffers.bind_webrtc_tap(&self.webrtc_tap);
         init_buffers.switch_mode(initial_mode);
         self.shared = Arc::new(Mutex::new(init_buffers));
@@ -113,10 +117,10 @@ impl VoiceAudio {
                 Ok(())
             }
             Err(error) => {
-                if let Ok(mut buffers) = self.shared.lock() {
-                    if buffers.error.is_empty() {
-                        buffers.error = error.clone();
-                    }
+                if let Ok(mut buffers) = self.shared.lock()
+                    && buffers.error.is_empty()
+                {
+                    buffers.error = error.clone();
                 }
                 if !(resume_focus
                     && error.starts_with("AUDIO_FOCUS_NOT_READY:")
@@ -177,8 +181,10 @@ impl VoiceAudio {
     fn restart_device_for_mode(&mut self, target_mode: CaptureMode) -> Result<(), String> {
         let old_shared = self.shared.clone();
         self.native.take();
-        let mut init_buffers = AudioBuffers::default();
-        init_buffers.wake_doa_enabled = self.wake_doa_enabled;
+        let mut init_buffers = AudioBuffers {
+            wake_doa_enabled: self.wake_doa_enabled,
+            ..Default::default()
+        };
         init_buffers.bind_webrtc_tap(&self.webrtc_tap);
         if let Ok(mut prev) = old_shared.lock() {
             init_buffers.preserve_wake_detection_from(&mut prev);

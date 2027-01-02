@@ -49,8 +49,7 @@ import {
   resolveStandbyTtsRoute,
 } from "./standby-broadcast.js";
 import { createTimeoutError } from "./timeout.js";
-import { VoiceAudioPipeline, pcm16Rms } from "./audio-pipeline.js";
-import type { IntentRouter } from "./intent-router.js";
+import { pcm16Rms } from "./audio-pipeline.js";
 import type { PluginTurnContextBlock } from "../plugins/shared-types.js";
 import type {
   FastPathAudioEvent,
@@ -2258,7 +2257,7 @@ export class VoiceRuntime {
         muted: false,
         purpose: undefined,
         activeVoiceId: undefined,
-        ...(clearedPreviewSubtitles ?? {}),
+        ...clearedPreviewSubtitles,
         ...(preserveError ? { error: preserveError } : {}),
       });
       void this.enterStandby(standbyError);
@@ -2358,7 +2357,7 @@ export class VoiceRuntime {
       purpose: preparingPreview ? "preview" : undefined,
       activeVoiceId: undefined,
       ...(restoredTranscript !== undefined ? { transcript: restoredTranscript } : {}),
-      ...(clearedPreviewUserTranscript ?? {}),
+      ...clearedPreviewUserTranscript,
       error: error || (this.state.wakeNeedsConfiguration && !preparingPreview ? this.state.error : ""),
     });
   }

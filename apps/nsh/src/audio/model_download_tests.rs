@@ -29,10 +29,7 @@ fn sha256_hex(data: &[u8]) -> String {
 fn read_http_request(stream: &mut TcpStream) -> String {
     let mut buf = [0u8; 4096];
     let mut out = Vec::new();
-    loop {
-        let Ok(n) = stream.read(&mut buf) else {
-            break;
-        };
+    while let Ok(n) = stream.read(&mut buf) {
         if n == 0 {
             break;
         }

@@ -192,16 +192,15 @@ impl Cloud {
         let status = response.status();
         let mut fields = serde_json::Map::new();
         for cookie in response.headers().get_all(header::SET_COOKIE) {
-            if let Ok(raw) = cookie.to_str() {
-                if let Some((name, value)) = raw.split(';').next().and_then(|v| v.split_once('=')) {
-                    if !value.is_empty() {
-                        self.cookies
-                            .entry(host.clone())
-                            .or_default()
-                            .insert(name.into(), value.into());
-                        fields.insert(name.into(), value.into());
-                    }
-                }
+            if let Ok(raw) = cookie.to_str()
+                && let Some((name, value)) = raw.split(';').next().and_then(|v| v.split_once('='))
+                && !value.is_empty()
+            {
+                self.cookies
+                    .entry(host.clone())
+                    .or_default()
+                    .insert(name.into(), value.into());
+                fields.insert(name.into(), value.into());
             }
         }
         self.take_fields(&Value::Object(fields));

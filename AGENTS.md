@@ -2,7 +2,7 @@
 
 ## 1. 开发流、验证与所有权
 
-- **验证分级**：局部修复或小重构仅跑 `pnpm lint`、`pnpm typecheck` 与受影响定向测试；新增模块或中大型架构改动前，主动应用 `.agents/skills/codebase-design/SKILL.md` 比较接口、状态生命周期与修改痛点后落地，并交由独立只读子 agent 做 review 与集成验证。
+- **验证分级**：局部修复或小重构仅跑 `pnpm lint`、`pnpm lint:rust`、`pnpm typecheck` 与受影响定向测试；新增模块或中大型架构改动前，主动应用 `.agents/skills/codebase-design/SKILL.md` 比较接口、状态生命周期与修改痛点后落地，并交由独立只读子 agent 做 review 与集成验证。
 - **代码与 UI 归属**：代码与 UI 设计及实现全部由主 agent 直接完成，不委托给 Codex。
 - **验收与设备**：产品仅支持横屏，测试只覆盖横屏；真机优先，没有时使用模拟器（除非要求用模拟器，则以 `pnpm dev:ios` 横屏首页加载为准）。仅在新增页面、修改布局或调整视觉样式时提供横屏截图（涉及交互流程变更补充录屏）。
 

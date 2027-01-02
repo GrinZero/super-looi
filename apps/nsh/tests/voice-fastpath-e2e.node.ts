@@ -2,7 +2,6 @@ import assert from "node:assert/strict";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { DatabaseSync } from "node:sqlite";
 import { test, type TestContext } from "node:test";
-import type { HomeStateSnapshot } from "@super-looi/contracts";
 import { HomeRuntime, type HomeVault } from "../runtime/home.js";
 import {
   HOST_PLUGIN_API_VERSION,

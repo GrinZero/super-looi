@@ -1,6 +1,8 @@
 //! Annex B access units and codec configuration, shared by live and sample input.
+#[cfg(target_os = "android")]
 use std::collections::BTreeMap;
 
+#[cfg_attr(not(any(target_os = "ios", target_os = "android")), allow(dead_code))]
 #[derive(Clone, Debug)]
 pub struct VideoPacket {
     pub codec: u32,
@@ -54,6 +56,7 @@ pub fn sample_packets(data: &[u8]) -> Vec<Vec<u8>> {
     frames
 }
 
+#[cfg(target_os = "android")]
 #[derive(Default, Clone)]
 pub struct VideoFormat {
     pub codec: u32,
@@ -62,6 +65,7 @@ pub struct VideoFormat {
     parameters: BTreeMap<u8, Vec<u8>>,
     pub revision: u64,
 }
+#[cfg(target_os = "android")]
 impl VideoFormat {
     pub fn update(&mut self, packet: &VideoPacket) -> Result<(), String> {
         if self.codec != packet.codec {
@@ -118,10 +122,12 @@ impl VideoFormat {
     }
 }
 
+#[cfg(target_os = "android")]
 struct Bits {
     bytes: Vec<u8>,
     pos: usize,
 }
+#[cfg(target_os = "android")]
 impl Bits {
     fn new(nal: &[u8], header: usize) -> Self {
         let mut bytes = Vec::new();
@@ -167,12 +173,13 @@ impl Bits {
     fn se(&mut self) -> Option<i32> {
         let v = self.ue()?;
         Some(if v & 1 != 0 {
-            ((v + 1) / 2) as i32
+            v.div_ceil(2) as i32
         } else {
             -(v as i32 / 2)
         })
     }
 }
+#[cfg(target_os = "android")]
 fn hevc_dimensions(nal: &[u8]) -> Option<(u32, u32)> {
     let mut b = Bits::new(nal, 2);
     b.skip(4)?;
@@ -207,6 +214,7 @@ fn hevc_dimensions(nal: &[u8]) -> Option<(u32, u32)> {
     }
     (width > 0 && height > 0).then_some((width, height))
 }
+#[cfg(target_os = "android")]
 fn avc_dimensions(nal: &[u8]) -> Option<(u32, u32)> {
     let mut b = Bits::new(nal, 1);
     let profile = b.read(8)?;

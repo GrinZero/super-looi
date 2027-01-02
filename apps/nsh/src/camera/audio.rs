@@ -67,8 +67,10 @@ impl Audio {
         };
         let samples = match codec {
             1026 | 1027 => bytes.iter().map(|&b| decode_g711(codec, b)).collect(),
-            1024 if bytes.len() % 2 == 0 => bytes
-                .chunks_exact(2)
+            1024 if bytes.len().is_multiple_of(2) => bytes
+                .as_chunks::<2>()
+                .0
+                .iter()
                 .map(|b| i16::from_le_bytes([b[0], b[1]]))
                 .collect(),
             1032 => {

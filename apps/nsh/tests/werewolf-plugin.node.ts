@@ -270,7 +270,7 @@ class FakeTrackingCameraPort implements NativeDeviceCameraPort {
   }
 
   stopAll(): void {
-    for (const id of [...this.activeSessions.keys()]) {
+    for (const id of Array.from(this.activeSessions.keys())) {
       this.closeSession(id);
     }
   }
@@ -395,7 +395,7 @@ class FakeNativeLanRoomPort implements NativeLanRoomPort {
   }
 
   stopAll(): void {
-    for (const roomId of [...this.rooms.keys()]) {
+    for (const roomId of Array.from(this.rooms.keys())) {
       this.closeRoom(roomId);
     }
   }

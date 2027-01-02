@@ -31,6 +31,15 @@ pub(crate) struct MediaServices {
     pub(crate) embodied_webrtc: Arc<EmbodiedWebRtcHost>,
 }
 
+pub(crate) struct MediaAsyncHandles {
+    pub(crate) audio: Rc<RefCell<VoiceAudio>>,
+    pub(crate) xiaomi_camera: Arc<XiaomiCameraHost>,
+    pub(crate) device_camera: Arc<DeviceCameraHost>,
+    pub(crate) device_motion: Arc<DeviceMotionHost>,
+    pub(crate) local_tts: Arc<LocalTtsHost>,
+    pub(crate) embodied_webrtc: Arc<EmbodiedWebRtcHost>,
+}
+
 impl MediaServices {
     pub(crate) fn new(data_dir: &Path, platform_os: &str) -> Result<Self, String> {
         let audio = Rc::new(RefCell::new(VoiceAudio::from_data_dir(data_dir)?));
@@ -82,16 +91,19 @@ impl MediaServices {
     }
 
     pub(crate) async fn call_async(
-        audio: Rc<RefCell<VoiceAudio>>,
-        xiaomi_camera: Arc<XiaomiCameraHost>,
-        device_camera: Arc<DeviceCameraHost>,
-        device_motion: Arc<DeviceMotionHost>,
-        local_tts: Arc<LocalTtsHost>,
-        embodied_webrtc: Arc<EmbodiedWebRtcHost>,
+        handles: MediaAsyncHandles,
         service: String,
         method: String,
         args: Value,
     ) -> Result<Value, String> {
+        let MediaAsyncHandles {
+            audio,
+            xiaomi_camera,
+            device_camera,
+            device_motion,
+            local_tts,
+            embodied_webrtc,
+        } = handles;
         match service.as_str() {
             "local_tts" => match method.as_str() {
                 "installPack" => {
@@ -301,13 +313,15 @@ impl MediaServices {
                     let portrait = device_camera
                         .capture_cropped_portrait_direct(
                             str_arg(&args, "sessionId")?,
-                            args["x"].as_f64().unwrap_or(0.0),
-                            args["y"].as_f64().unwrap_or(0.0),
-                            args["width"].as_f64().unwrap_or(0.0),
-                            args["height"].as_f64().unwrap_or(0.0),
-                            str_arg(&args, "portraitId")?,
-                            args["maxDimension"].as_i64().unwrap_or(512) as i32,
-                            args["jpegQuality"].as_i64().unwrap_or(85) as i32,
+                            crate::device_camera::PortraitCropRequest {
+                                x: args["x"].as_f64().unwrap_or(0.0),
+                                y: args["y"].as_f64().unwrap_or(0.0),
+                                width: args["width"].as_f64().unwrap_or(0.0),
+                                height: args["height"].as_f64().unwrap_or(0.0),
+                                portrait_id: str_arg(&args, "portraitId")?,
+                                max_dimension: args["maxDimension"].as_i64().unwrap_or(512) as i32,
+                                jpeg_quality: args["jpegQuality"].as_i64().unwrap_or(85) as i32,
+                            },
                         )
                         .await?;
                     serde_json::to_value(portrait).map_err(|e| e.to_string())

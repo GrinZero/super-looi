@@ -238,7 +238,6 @@ export class LanRoomBroker {
     this.rooms.set(record.roomId, record);
     void this.runRequestLoop(record);
 
-    const broker = this;
     return {
       get roomId() {
         return record.roomId;
@@ -252,25 +251,25 @@ export class LanRoomBroker {
       get lanIpv4() {
         return record.lanIpv4;
       },
-      notifyRevision(revision: number): void {
-        if (record.closed || broker.closed) return;
+      notifyRevision: (revision: number): void => {
+        if (record.closed || this.closed) return;
         const safeRev = Number.isFinite(revision) && revision >= 0 ? Math.floor(revision) : 0;
         record.lastRevision = safeRev;
-        if (!broker.port || record.suspendedByBackground || !broker.foregroundActive) return;
+        if (!this.port || record.suspendedByBackground || !this.foregroundActive) return;
         try {
-          broker.port.notifyRevision(record.roomId, safeRev);
+          this.port.notifyRevision(record.roomId, safeRev);
         } catch {}
       },
-      refreshAddresses(): { readonly lanIpv4: string | null; readonly baseUrl: string } {
-        if (record.closed || broker.closed || !broker.port) {
+      refreshAddresses: (): { readonly lanIpv4: string | null; readonly baseUrl: string } => {
+        if (record.closed || this.closed || !this.port) {
           return { lanIpv4: record.lanIpv4, baseUrl: record.baseUrl };
         }
-        if (record.suspendedByBackground && broker.foregroundActive) {
-          void broker.rebindRecord(record).catch(() => {});
+        if (record.suspendedByBackground && this.foregroundActive) {
+          void this.rebindRecord(record).catch(() => {});
           return { lanIpv4: record.lanIpv4, baseUrl: record.baseUrl };
         }
         try {
-          const updated = broker.port.refreshAddresses(record.roomId);
+          const updated = this.port.refreshAddresses(record.roomId);
           record.lanIpv4 = normalizeLanIpv4(updated.lanIpv4);
           record.baseUrl = updated.baseUrl;
           if (updated.port > 0) {
@@ -279,23 +278,23 @@ export class LanRoomBroker {
         } catch {}
         return { lanIpv4: record.lanIpv4, baseUrl: record.baseUrl };
       },
-      async refreshAddressesAsync(): Promise<{
+      refreshAddressesAsync: async (): Promise<{
         readonly lanIpv4: string | null;
         readonly baseUrl: string;
         readonly port: number;
-      }> {
-        if (record.closed || broker.closed || !broker.port) {
+      }> => {
+        if (record.closed || this.closed || !this.port) {
           return { lanIpv4: record.lanIpv4, baseUrl: record.baseUrl, port: record.port };
         }
-        if (record.suspendedByBackground && broker.foregroundActive) {
-          await broker.rebindRecord(record);
+        if (record.suspendedByBackground && this.foregroundActive) {
+          await this.rebindRecord(record);
           return { lanIpv4: record.lanIpv4, baseUrl: record.baseUrl, port: record.port };
         }
         const stage = record.pluginId
           ? `plugin:${record.pluginId}:lan.refreshAddresses`
           : "lan.refreshAddresses";
         try {
-          const updated = broker.port.refreshAddresses(record.roomId);
+          const updated = this.port.refreshAddresses(record.roomId);
           record.lanIpv4 = normalizeLanIpv4(updated.lanIpv4);
           record.baseUrl = updated.baseUrl;
           if (updated.port > 0) {
@@ -313,7 +312,7 @@ export class LanRoomBroker {
           });
         }
       },
-      async close(): Promise<void> {
+      close: async (): Promise<void> => {
         closeRoomInternal();
       },
     };
@@ -333,7 +332,7 @@ export class LanRoomBroker {
   }
 
   private teardownAllRooms(): void {
-    for (const record of [...this.rooms.values()]) {
+    for (const record of Array.from(this.rooms.values())) {
       record.closed = true;
       record.suspendedByBackground = false;
       this.rooms.delete(record.roomId);

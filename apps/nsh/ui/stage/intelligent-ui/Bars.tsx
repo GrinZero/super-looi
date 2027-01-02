@@ -14,7 +14,7 @@ export function IntelligentUiBars(props: {
 }) {
   const allZero = () => {
     const vals = props.values();
-    return vals.length === 0 || vals.every((v) => !Number.isFinite(v) || v <= 0);
+    return vals.every((v) => !Number.isFinite(v) || v <= 0);
   };
 
   const summaryText = () => {
