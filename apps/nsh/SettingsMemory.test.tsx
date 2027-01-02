@@ -17,6 +17,9 @@ test("Settings landscape shows long-term memory card and switches language in li
   await app.waitFor("每晚 03:00 自动整理记忆", { timeout: 10_000 });
   expect(app.texts()).toContain("长期记忆");
   expect(app.accessibility("memory-dream-toggle")?.checked).toBe("true");
+  expect(app.shows("id:memory-view-activity-btn")).toBe(true);
+  expect(app.shows("id:settings-wake-turn-card")).toBe(false);
+  expect(app.shows("id:settings-wake-auto-turn-toggle")).toBe(false);
 
   await app.press("language-select");
   await app.press("English");
@@ -41,4 +44,7 @@ test("Settings landscape renders long-term memory card cleanly in dark mode", as
   await app.waitFor("每晚 03:00 自动整理记忆", { timeout: 10_000 });
   expect(app.texts()).toContain("长期记忆");
   expect(app.accessibility("memory-dream-toggle")?.checked).toBe("true");
+  expect(app.shows("id:memory-view-activity-btn")).toBe(true);
+  expect(app.shows("id:settings-wake-turn-card")).toBe(false);
+  expect(app.shows("id:settings-wake-auto-turn-toggle")).toBe(false);
 });

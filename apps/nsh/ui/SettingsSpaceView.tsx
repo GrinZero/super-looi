@@ -262,24 +262,13 @@ export function SettingsSpaceView(props: {
     >
       <SwitchRow
         variant="flat"
-        showDivider={true}
+        showDivider={false}
         testID="memory-dream-toggle"
         label={t("memoryDreamToggleLabel")}
         checked={props.store.memoryDreamEnabled()}
         disabled={!props.store.ready()}
         onChange={(checked) => props.store.setMemoryDreamEnabled(checked)}
       />
-      <View testID="settings-wake-turn-card">
-        <SwitchRow
-          variant="flat"
-          showDivider={false}
-          testID="settings-wake-auto-turn-toggle"
-          label={t("voiceWakeAutoTurn")}
-          checked={props.store.voiceState().wakeAutoTurnEnabled !== false}
-          disabled={!props.store.ready()}
-          onChange={(checked) => props.store.setWakeAutoTurnEnabled(checked)}
-        />
-      </View>
     </DeckSection>
   );
 
