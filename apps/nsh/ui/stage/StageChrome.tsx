@@ -7,9 +7,21 @@ import { UiIcon } from "../primitives/Icon";
 import { Panel } from "../primitives/Overlay";
 import {
   buildVoiceTranscriptEntries,
+  clearCopyFeedback,
   formatVoiceTranscriptForCopy,
+  INITIAL_COPY_FEEDBACK_STATE,
+  isAllCopied,
+  isTurnCopied,
   isVoiceConversationActive,
+  markCopyAllFeedback,
+  markCopyTurnFeedback,
   nextTranscriptPinState,
+  repinTranscriptState,
+  RESPONSE_COPY_FEEDBACK_MS,
+  shouldResetCopyFeedback,
+  shouldShowBackToBottom,
+  type ResponseCopyFeedbackState,
+  type ResponsePanelModeSnapshot,
   type TranscriptPinState,
 } from "../voice-transcript-model";
 
@@ -332,13 +344,32 @@ export function ResponsePanel(props: {
   onClose: () => void;
   onFollowUp?: () => void;
 }) {
-  const copied = signal(false);
-  const copiedTurnKey = signal("");
+  const copyFeedback = signal<ResponseCopyFeedbackState>(INITIAL_COPY_FEEDBACK_STATE);
   const viewportHeight = signal(0);
   const contentHeight = signal(0);
+  const pinState = signal<TranscriptPinState>({ pinnedToBottom: true, lastScrollY: 0 });
   let scroll: ScrollRef | undefined;
-  let pinState: TranscriptPinState = { pinnedToBottom: true, lastScrollY: 0 };
+  let latestCopyFeedback: ResponseCopyFeedbackState = INITIAL_COPY_FEEDBACK_STATE;
+  let latestPinState: TranscriptPinState = { pinnedToBottom: true, lastScrollY: 0 };
   let wasOpen = false;
+  let prevMode: ResponsePanelModeSnapshot = { open: false, showingTranscript: false };
+  let copyRequestToken = 0;
+
+  const setCopyFeedback = (next: ResponseCopyFeedbackState) => {
+    if (next === latestCopyFeedback) return;
+    latestCopyFeedback = next;
+    copyFeedback.set(next);
+  };
+
+  const updatePinState = (next: TranscriptPinState) => {
+    latestPinState = next;
+    pinState.set(next);
+  };
+
+  const resetCopyFeedback = () => {
+    copyRequestToken += 1;
+    setCopyFeedback(clearCopyFeedback(latestCopyFeedback));
+  };
 
   const voiceEntries = () =>
     buildVoiceTranscriptEntries(props.voiceMessages ?? [], props.voiceState);
@@ -357,11 +388,43 @@ export function ResponsePanel(props: {
         })
       : props.text;
 
+  const showBackToBottom = () =>
+    shouldShowBackToBottom({
+      showingTranscript: showVoiceTranscript(),
+      contentHeight: contentHeight(),
+      viewportHeight: viewportHeight(),
+      pinState: pinState(),
+    });
+
+  const jumpToBottom = () => {
+    const targetY = Math.max(0, contentHeight() - viewportHeight());
+    updatePinState(repinTranscriptState(latestPinState, targetY));
+    if (targetY > 0) {
+      scroll?.scrollTo({
+        y: targetY,
+        animated: !reduceMotion(),
+      });
+    }
+  };
+
   effect(() => {
-    void props.open;
-    void copyAllPayload();
-    copied.set(false);
-    copiedTurnKey.set("");
+    const nextMode: ResponsePanelModeSnapshot = {
+      open: props.open,
+      showingTranscript: showVoiceTranscript(),
+    };
+    if (shouldResetCopyFeedback(prevMode, nextMode)) {
+      resetCopyFeedback();
+    }
+    prevMode = nextMode;
+  });
+
+  effect(() => {
+    const state = copyFeedback();
+    if (state.kind === "none") return;
+    const timer = setTimeout(() => {
+      setCopyFeedback(clearCopyFeedback(latestCopyFeedback));
+    }, RESPONSE_COPY_FEEDBACK_MS);
+    return () => clearTimeout(timer);
   });
 
   effect(() => {
@@ -376,14 +439,17 @@ export function ResponsePanel(props: {
 
     if (!open) {
       wasOpen = false;
+      if (!latestPinState.pinnedToBottom || latestPinState.lastScrollY !== 0) {
+        updatePinState({ pinnedToBottom: true, lastScrollY: 0 });
+      }
       return;
     }
     const justOpened = !wasOpen;
     wasOpen = true;
     if (justOpened) {
-      pinState = { pinnedToBottom: true, lastScrollY: 0 };
+      updatePinState({ pinnedToBottom: true, lastScrollY: 0 });
     }
-    if (!showingTranscript || !pinState.pinnedToBottom) return;
+    if (!showingTranscript || !latestPinState.pinnedToBottom) return;
     const targetY = Math.max(0, contentH - viewportH);
     if (targetY > 0) {
       scroll?.scrollTo({
@@ -395,6 +461,16 @@ export function ResponsePanel(props: {
 
   const turnRoleLabel = (role: "user" | "assistant") =>
     (role === "user" ? t("voiceTurnYou") : t("voiceTurnLooi")).replace(/[：:]\s*$/, "");
+
+  const turnCopyAccessibilityLabel = (
+    role: "user" | "assistant",
+    turnIndex: number,
+    copiedNow: boolean,
+  ) =>
+    t(copiedNow ? "voiceCopiedTurnLabel" : "voiceCopyTurnLabel", {
+      turn: String(turnIndex + 1),
+      role: turnRoleLabel(role),
+    });
 
   return (
     <Panel
@@ -410,47 +486,64 @@ export function ResponsePanel(props: {
         if (!showVoiceTranscript()) return;
         viewportHeight.set(event.size.height);
         contentHeight.set(event.contentSize.height);
-        pinState = nextTranscriptPinState(pinState, event);
+        updatePinState(nextTranscriptPinState(latestPinState, event));
       }}
       onScrollLayout={(event) => {
         viewportHeight.set(event.bounds.size.height);
       }}
       footer={
-        <View class="flex-row items-center justify-end gap-2">
-          <ActionButton
-            compact
-            kind="quiet"
-            testID="response-panel-copy"
-            label={
-              copied()
-                ? t("copied")
-                : showVoiceTranscript()
-                  ? t("voiceCopyAllTranscript")
-                  : t("copy")
-            }
-            onPress={() => {
-              const payload = copyAllPayload();
-              if (!payload) return;
-              void Clipboard.writeText(payload)
-                .then(() => {
-                  copied.set(true);
-                  copiedTurnKey.set("");
-                })
-                .catch(() => copied.set(false));
-            }}
-          />
-          <If when={Boolean(props.onFollowUp)}>
+        <View class="w-full flex-row items-center justify-between gap-2">
+          <View class="flex-row items-center shrink-0">
+            <If when={showBackToBottom()}>
+              <ActionButton
+                compact
+                kind="quiet"
+                testID="response-panel-back-to-bottom"
+                label={t("voiceBackToBottom")}
+                onPress={jumpToBottom}
+              />
+            </If>
+          </View>
+          <View class="flex-row items-center justify-end gap-2 shrink-0">
             <ActionButton
               compact
-              kind="primary"
-              testID="response-panel-followup"
-              label={t("stageReplyFollowUp")}
+              kind="quiet"
+              testID="response-panel-copy"
+              label={
+                isAllCopied(copyFeedback())
+                  ? t("copied")
+                  : showVoiceTranscript()
+                    ? t("voiceCopyAllTranscript")
+                    : t("copy")
+              }
               onPress={() => {
-                props.onClose();
-                props.onFollowUp?.();
+                const payload = copyAllPayload();
+                if (!payload) return;
+                const token = ++copyRequestToken;
+                void Clipboard.writeText(payload)
+                  .then(() => {
+                    if (!props.open || token !== copyRequestToken) return;
+                    setCopyFeedback(markCopyAllFeedback(latestCopyFeedback));
+                  })
+                  .catch(() => {
+                    if (token !== copyRequestToken) return;
+                    setCopyFeedback(clearCopyFeedback(latestCopyFeedback));
+                  });
               }}
             />
-          </If>
+            <If when={Boolean(props.onFollowUp)}>
+              <ActionButton
+                compact
+                kind="primary"
+                testID="response-panel-followup"
+                label={t("stageReplyFollowUp")}
+                onPress={() => {
+                  props.onClose();
+                  props.onFollowUp?.();
+                }}
+              />
+            </If>
+          </View>
         </View>
       }
     >
@@ -496,20 +589,29 @@ export function ResponsePanel(props: {
                   </View>
                   <Button
                     testID={`voice-turn-copy-${index()}`}
+                    accessibilityLabel={turnCopyAccessibilityLabel(
+                      entry().role,
+                      index(),
+                      isTurnCopied(copyFeedback(), entry().key),
+                    )}
                     hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
                     onPress={() => {
                       const key = entry().key;
+                      const token = ++copyRequestToken;
                       void Clipboard.writeText(entry().content)
                         .then(() => {
-                          copied.set(false);
-                          copiedTurnKey.set(key);
+                          if (!props.open || token !== copyRequestToken) return;
+                          setCopyFeedback(markCopyTurnFeedback(latestCopyFeedback, key));
                         })
-                        .catch(() => copiedTurnKey.set(""));
+                        .catch(() => {
+                          if (token !== copyRequestToken) return;
+                          setCopyFeedback(clearCopyFeedback(latestCopyFeedback));
+                        });
                     }}
-                    class="px-2 py-0.5 rounded-md border border-border bg-background active:opacity-75"
+                    class="px-2 py-0.5 rounded-md border border-border bg-background active:opacity-75 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1 focus-visible:ring-offset-card"
                   >
                     <Text class="text-muted-foreground text-xs font-medium">
-                      {copiedTurnKey() === entry().key ? t("copied") : t("copy")}
+                      {isTurnCopied(copyFeedback(), entry().key) ? t("copied") : t("copy")}
                     </Text>
                   </Button>
                 </View>

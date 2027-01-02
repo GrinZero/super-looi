@@ -115,6 +115,96 @@ export function formatVoiceTranscriptForCopy(
     .join("\n\n");
 }
 
+export const RESPONSE_COPY_FEEDBACK_MS = 2000;
+
+export type ResponseCopyFeedbackState =
+  | { readonly kind: "none"; readonly seq: number }
+  | { readonly kind: "all"; readonly seq: number }
+  | { readonly kind: "turn"; readonly turnKey: string; readonly seq: number };
+
+export const INITIAL_COPY_FEEDBACK_STATE: ResponseCopyFeedbackState = {
+  kind: "none",
+  seq: 0,
+};
+
+export interface ResponsePanelModeSnapshot {
+  readonly open: boolean;
+  readonly showingTranscript: boolean;
+}
+
+/** Returns true only when panel visibility or transcript/reply display mode changes. */
+export function shouldResetCopyFeedback(
+  previous: ResponsePanelModeSnapshot,
+  next: ResponsePanelModeSnapshot,
+): boolean {
+  return (
+    !next.open ||
+    previous.open !== next.open ||
+    previous.showingTranscript !== next.showingTranscript
+  );
+}
+
+/** Marks the full-response / copy-all action as copied and bumps seq to restart the auto-clear timer. */
+export function markCopyAllFeedback(
+  previous: ResponseCopyFeedbackState,
+): ResponseCopyFeedbackState {
+  return { kind: "all", seq: previous.seq + 1 };
+}
+
+/** Marks a specific transcript turn as copied and bumps seq to restart the auto-clear timer. */
+export function markCopyTurnFeedback(
+  previous: ResponseCopyFeedbackState,
+  turnKey: string,
+): ResponseCopyFeedbackState {
+  return { kind: "turn", turnKey, seq: previous.seq + 1 };
+}
+
+/** Clears active copy confirmation while preserving seq monotonicity. */
+export function clearCopyFeedback(
+  previous: ResponseCopyFeedbackState,
+): ResponseCopyFeedbackState {
+  if (previous.kind === "none") return previous;
+  return { kind: "none", seq: previous.seq };
+}
+
+export function isAllCopied(state: ResponseCopyFeedbackState): boolean {
+  return state.kind === "all";
+}
+
+export function isTurnCopied(state: ResponseCopyFeedbackState, turnKey: string): boolean {
+  return state.kind === "turn" && state.turnKey === turnKey;
+}
+
+/**
+ * Re-pins the transcript scroll view to the bottom while clamping `lastScrollY`
+ * to the current scroll position so intermediate animated `scrollTo` frames
+ * moving downward toward `targetY` do not trigger upward-scroll unpinning.
+ */
+export function repinTranscriptState(
+  previous: TranscriptPinState,
+  targetY: number,
+): TranscriptPinState {
+  return {
+    pinnedToBottom: true,
+    lastScrollY: Math.min(previous.lastScrollY, Math.max(0, targetY)),
+  };
+}
+
+/** Shows the footer "Back to bottom" button only in scrollable voice transcript mode when unpinned. */
+export function shouldShowBackToBottom(params: {
+  readonly showingTranscript: boolean;
+  readonly contentHeight: number;
+  readonly viewportHeight: number;
+  readonly pinState: TranscriptPinState;
+}): boolean {
+  return (
+    params.showingTranscript &&
+    params.viewportHeight > 0 &&
+    params.contentHeight > params.viewportHeight &&
+    !params.pinState.pinnedToBottom
+  );
+}
+
 /**
  * Tracks whether the transcript scroll view should stay pinned to the bottom.
  * Unpins only when the user scrolls upward away from the bottom edge, and
