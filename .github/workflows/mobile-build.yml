@@ -20,7 +20,6 @@ jobs:
     env:
       HUSKY: '0'
       LOOI_PLUGIN_PUBLIC_KEY: ${{ vars.LOOI_PLUGIN_PUBLIC_KEY }}
-      KACHE_MAX_SIZE: 2GiB
       CARGO_PROFILE_DEV_DEBUG: '0'
       CARGO_INCREMENTAL: '0'
     steps:
@@ -52,6 +51,14 @@ jobs:
             ~/.cache/super-looi/sherpa-onnx/*/downloads
           key: native-deps-android-${{ hashFiles('apps/nsh/Cargo.lock', 'apps/nsh/scripts/prepare-sherpa-kws.mjs') }}
 
+      - name: Cache huacnlee/cargo targets
+        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
+        with:
+          path: ~/.cargo/targets
+          key: cargo-targets-android-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('apps/nsh/Cargo.lock', 'packages/nsh-node-compat/rust/Cargo.lock', 'apps/nsh/scripts/resolve-nsh.ts', 'apps/nsh/scripts/nsh-patches/**') }}
+          restore-keys: |
+            cargo-targets-android-${{ runner.os }}-${{ runner.arch }}-
+
       - name: Prepare Android toolchain
         run: |
           sudo apt-get update
@@ -61,18 +68,8 @@ jobs:
           echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/28.2.13676358" >> "$GITHUB_ENV"
           echo "JAVA_HOME=$JAVA_HOME_17_X64" >> "$GITHUB_ENV"
 
-      - name: Install Kache
-        env:
-          ARCHIVE: kache-x86_64-unknown-linux-musl.tar.gz
-          SHA256: 6dc5feb2fdcc982538869bc0d0f63ad0da2c8f1a2c22649e7707ff4eb4dbaab7
-        working-directory: ${{ runner.temp }}
-        run: |
-          curl --fail --silent --show-error --location --retry 3 -O \
-            "https://github.com/kunobi-ninja/kache/releases/download/v2.4.0/$ARCHIVE"
-          echo "$SHA256  $ARCHIVE" | shasum -a 256 --check
-          mkdir kache-bin
-          tar -xzf "$ARCHIVE" -C kache-bin kache kache-engine
-          echo "$RUNNER_TEMP/kache-bin" >> "$GITHUB_PATH"
+      - name: Install huacnlee/cargo
+        uses: ./.github/actions/setup-huacnlee-cargo
 
       - name: Install Rust target
         run: rustup target add aarch64-linux-android
@@ -152,7 +149,6 @@ jobs:
     env:
       HUSKY: '0'
       LOOI_PLUGIN_PUBLIC_KEY: ${{ vars.LOOI_PLUGIN_PUBLIC_KEY }}
-      KACHE_MAX_SIZE: 2GiB
       CARGO_PROFILE_DEV_DEBUG: '0'
       CARGO_INCREMENTAL: '0'
     steps:
@@ -183,6 +179,14 @@ jobs:
             ~/.cargo/git/db
             ~/.cache/super-looi/sherpa-onnx/*/downloads
           key: native-deps-ios-${{ hashFiles('apps/nsh/Cargo.lock', 'apps/nsh/scripts/prepare-sherpa-kws.mjs') }}
+
+      - name: Cache huacnlee/cargo targets
+        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
+        with:
+          path: ~/.cargo/targets
+          key: cargo-targets-ios-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('apps/nsh/Cargo.lock', 'packages/nsh-node-compat/rust/Cargo.lock', 'apps/nsh/scripts/resolve-nsh.ts', 'apps/nsh/scripts/nsh-patches/**') }}
+          restore-keys: |
+            cargo-targets-ios-${{ runner.os }}-${{ runner.arch }}-
 
       - name: Prepare iOS toolchain
         run: |
@@ -252,29 +256,8 @@ jobs:
           "$LLVM_BIN_DIR/clang" "$smoke_dir/la.c" "${la_flags[@]}" -Wl,-rpath,"$LIBARCHIVE_PREFIX/lib" -o "$smoke_dir/la"
           "$smoke_dir/la"
 
-      - name: Install Kache
-        working-directory: ${{ runner.temp }}
-        run: |
-          case "$(uname -m)" in
-            arm64)
-              ARCHIVE=kache-aarch64-apple-darwin.tar.gz
-              SHA256=547c95dc178d02d8db72a0b6217086dfc71d339640b072ccf9eece52a5f621f7
-              ;;
-            x86_64)
-              ARCHIVE=kache-x86_64-apple-darwin.tar.gz
-              SHA256=4e729f8836e669e33d60fcfaf4bd7db4806fe4a9feccb7bdaca47238445d70a3
-              ;;
-            *)
-              echo "Unsupported macOS host architecture: $(uname -m)" >&2
-              exit 1
-              ;;
-          esac
-          curl --fail --silent --show-error --location --retry 3 -O \
-            "https://github.com/kunobi-ninja/kache/releases/download/v2.4.0/$ARCHIVE"
-          echo "$SHA256  $ARCHIVE" | shasum -a 256 --check
-          mkdir kache-bin
-          tar -xzf "$ARCHIVE" -C kache-bin kache kache-engine
-          echo "$RUNNER_TEMP/kache-bin" >> "$GITHUB_PATH"
+      - name: Install huacnlee/cargo
+        uses: ./.github/actions/setup-huacnlee-cargo
 
       - name: Install Rust target
         run: rustup target add aarch64-apple-ios

@@ -1,0 +1,51 @@
+name: Setup huacnlee/cargo
+description: Install huacnlee/cargo without background guard, configure build.gc limits, and verify PATH.
+
+inputs:
+  max-size:
+    description: Value for [build.gc].max-size in ~/.cargo/config.toml
+    required: false
+    default: '4 GiB'
+  shared-max-size:
+    description: Value for [build.gc].shared-max-size in ~/.cargo/config.toml
+    required: false
+    default: '4 GiB'
+  projects-max-size:
+    description: Value for [build.gc].projects-max-size in ~/.cargo/config.toml
+    required: false
+    default: '2 GiB'
+
+runs:
+  using: composite
+  steps:
+    - name: Install huacnlee/cargo and configure build.gc
+      shell: bash
+      env:
+        MAX_SIZE: ${{ inputs.max-size }}
+        SHARED_MAX_SIZE: ${{ inputs.shared-max-size }}
+        PROJECTS_MAX_SIZE: ${{ inputs.projects-max-size }}
+      run: |
+        set -euo pipefail
+        cargo_home="${CARGO_HOME:-$HOME/.cargo}"
+        cargo_bin="$cargo_home/bin"
+        mkdir -p "$cargo_bin"
+
+        # huacnlee/cargo disables background self-updates automatically when CI is set.
+        curl --proto '=https' --tlsv1.2 --fail --silent --show-error --location --retry 3 \
+          https://huacnlee.github.io/cargo/install.sh | sh -s -- --no-guard
+
+        echo "$cargo_bin" >> "$GITHUB_PATH"
+        export PATH="$cargo_bin:$PATH"
+
+        config_file="$cargo_home/config.toml"
+        if [ ! -f "$config_file" ] || ! grep -q '^\[build\.gc\]' "$config_file"; then
+          printf '\n[build.gc]\nmax-size = "%s"\nshared-max-size = "%s"\nprojects-max-size = "%s"\n' \
+            "$MAX_SIZE" "$SHARED_MAX_SIZE" "$PROJECTS_MAX_SIZE" >> "$config_file"
+        fi
+
+        cargo_version="$(cargo -V)"
+        echo "Active cargo: $(command -v cargo) -> $cargo_version"
+        if [[ "$cargo_version" != *"huacnlee/cargo"* ]]; then
+          echo "Expected huacnlee/cargo on PATH, got: $cargo_version" >&2
+          exit 1
+        fi

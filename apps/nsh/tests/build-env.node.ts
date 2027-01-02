@@ -6,7 +6,13 @@ import { test } from "node:test";
 import { createServer } from "node:http";
 import { once } from "node:events";
 import { isIosSimulatorBuild, isLangfuseRunning, loadRuntimeVariables } from "../scripts/build-env.mjs";
-import { hasValidDevCliStamp, resolveCargoBinary } from "../scripts/prepare-dev-cli.mjs";
+import {
+  buildNshCliCargoArgs,
+  hasValidDevCliStamp,
+  isHuacnleeCargo,
+  resolveCargoBinary,
+} from "../scripts/prepare-dev-cli.mjs";
+import { resolveNshCandidates } from "../scripts/resolve-nsh.js";
 import { iosBundleId } from "../scripts/ios-device.mjs";
 
 test("iOS uses the explicit provisioning ID or keeps the configured ID for wildcards", () => {
@@ -91,9 +97,52 @@ test("resolveCargoBinary prefers cargo compiler-artifact executable over shared 
     assert.equal(resolveCargoBinary(jsonOutput, overlay, sharedTarget), overlayBin);
     // Fallback without JSON still prefers overlay/target/debug/nsh (huacnlee/cargo) over stale shared target
     assert.equal(resolveCargoBinary("", overlay, sharedTarget), overlayBin);
+    // Custom targetName support (e.g. qjs_runner) and missing sharedTarget fallback
+    const runnerJson = JSON.stringify({
+      reason: "compiler-artifact",
+      target: { name: "qjs_runner" },
+      executable: "/custom/path/qjs_runner",
+    });
+    assert.equal(resolveCargoBinary(runnerJson, overlay, undefined, "qjs_runner"), "/custom/path/qjs_runner");
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test("buildNshCliCargoArgs omits --target-dir on huacnlee/cargo and keeps it for stock cargo", () => {
+  assert.equal(
+    isHuacnleeCargo("cargo 1.102.0 (50f80389b 2026-12-25) (huacnlee/cargo 0.103.0-6, https://huacnlee.github.io/cargo/)"),
+    true,
+  );
+  assert.equal(isHuacnleeCargo("cargo 1.99.1 (5f94df478 2026-08-27)"), false);
+  assert.deepEqual(buildNshCliCargoArgs("/tmp/shared-target", true), [
+    "build",
+    "--locked",
+    "-p",
+    "nsh-cli",
+    "--message-format=json-render-diagnostics",
+  ]);
+  assert.deepEqual(buildNshCliCargoArgs("/tmp/shared-target", false), [
+    "build",
+    "--locked",
+    "-p",
+    "nsh-cli",
+    "--target-dir",
+    "/tmp/shared-target",
+    "--message-format=json-render-diagnostics",
+  ]);
+});
+
+test("resolveNshCandidates checks checkout target first and includes CARGO_TARGET_DIR when configured", () => {
+  const checkout = "/tmp/nsh-checkout";
+  assert.deepEqual(resolveNshCandidates(checkout, undefined), ["/tmp/nsh-checkout/target/debug/nsh"]);
+  assert.deepEqual(resolveNshCandidates(checkout, "/tmp/custom-target"), [
+    "/tmp/nsh-checkout/target/debug/nsh",
+    "/tmp/custom-target/debug/nsh",
+  ]);
+  assert.deepEqual(resolveNshCandidates(checkout, "/tmp/nsh-checkout/target"), [
+    "/tmp/nsh-checkout/target/debug/nsh",
+  ]);
 });
 
 test("hasValidDevCliStamp invalidates missing or mismatched cached dev-cli stamps", () => {

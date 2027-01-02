@@ -8,7 +8,7 @@
 | 模块关系与源码调用路径 | [架构图](arch/index.html) |
 | 界面、主题与交互规范 | [NSH 设计说明](../apps/nsh/DESIGN.md) |
 | 可选插件发布与热更新 | [可选插件发布](plugin-releases.md) |
-| Rust 跨工作树构建缓存 | [Kache 使用指南](kache.md) |
+| Rust 跨工作树构建缓存 | [huacnlee/cargo 使用指南](huacnlee-cargo.md) |
 | Pi 会话、工具、Skills、MCP 与压缩 | [Pi 运行时](pi-runtime.md) |
 | QuickJS 的 Node API 与 SDK 适配 | [Node 兼容包](../packages/nsh-node-compat/README.md) |
 | Linux 执行环境 | [Linux Shell](nsh-linux-shell.md) |
