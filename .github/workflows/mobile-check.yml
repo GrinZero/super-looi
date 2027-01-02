@@ -144,29 +144,19 @@ jobs:
         with:
           go-version-file: apps/nsh/native/codex-cloud/go.mod
           cache-dependency-path: apps/nsh/native/codex-cloud/go.sum
-      - name: Cache Cargo registry and native host build
+      - name: Install huacnlee/cargo
+        uses: ./.github/actions/setup-huacnlee-cargo
+      - name: Cache Cargo registry, git, and huacnlee/cargo targets
         uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
         with:
           path: |
             ~/.cargo/registry/index
             ~/.cargo/registry/cache
             ~/.cargo/git/db
-            packages/nsh-node-compat/rust/target
-          key: native-host-cargo-${{ runner.os }}-${{ hashFiles('packages/nsh-node-compat/rust/Cargo.lock') }}
+            ~/.cargo/targets
+          key: native-host-huacnlee-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('packages/nsh-node-compat/rust/Cargo.lock') }}
           restore-keys: |
-            native-host-cargo-${{ runner.os }}-
-      - name: Install Kache
-        env:
-          ARCHIVE: kache-x86_64-unknown-linux-musl.tar.gz
-          SHA256: 6dc5feb2fdcc982538869bc0d0f63ad0da2c8f1a2c22649e7707ff4eb4dbaab7
-        working-directory: ${{ runner.temp }}
-        run: |
-          curl --fail --silent --show-error --location --retry 3 -O \
-            "https://github.com/kunobi-ninja/kache/releases/download/v2.4.0/$ARCHIVE"
-          echo "$SHA256  $ARCHIVE" | shasum -a 256 --check
-          mkdir kache-bin
-          tar -xzf "$ARCHIVE" -C kache-bin kache kache-engine
-          echo "$RUNNER_TEMP/kache-bin" >> "$GITHUB_PATH"
+            native-host-huacnlee-${{ runner.os }}-${{ runner.arch }}-
       - run: pnpm install --frozen-lockfile
       - name: Build workspace packages
         run: pnpm --filter './packages/*' run build
@@ -194,7 +184,9 @@ jobs:
         with:
           node-version: '24'
           cache: pnpm
-      - name: Cache NSH CLI checkout and build artifacts
+      - name: Install huacnlee/cargo
+        uses: ./.github/actions/setup-huacnlee-cargo
+      - name: Cache NSH CLI checkout, Cargo registry, and huacnlee/cargo targets
         id: nsh-cache
         uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
         with:
@@ -203,34 +195,15 @@ jobs:
             ~/.cargo/registry/index
             ~/.cargo/registry/cache
             ~/.cargo/git/db
-          key: nsh-cli-${{ runner.os }}-${{ hashFiles('apps/nsh/scripts/resolve-nsh.ts', 'apps/nsh/scripts/prepare-dev-cli.mjs', 'apps/nsh/scripts/nsh-patches/**') }}
+            ~/.cargo/targets
+          key: nsh-cli-huacnlee-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('apps/nsh/Cargo.lock', 'apps/nsh/scripts/resolve-nsh.ts', 'apps/nsh/scripts/prepare-dev-cli.mjs', 'apps/nsh/scripts/nsh-patches/**') }}
           restore-keys: |
-            nsh-cli-${{ runner.os }}-
-      - name: Cache apps/nsh Rust target directory
-        id: nsh-app-cache
-        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
-        with:
-          path: apps/nsh/target
-          key: nsh-app-target-${{ runner.os }}-${{ hashFiles('apps/nsh/Cargo.lock') }}
-          restore-keys: |
-            nsh-app-target-${{ runner.os }}-
+            nsh-cli-huacnlee-${{ runner.os }}-${{ runner.arch }}-
       - name: Install native build dependencies on cache miss
-        if: steps.nsh-cache.outputs.cache-hit != 'true' || steps.nsh-app-cache.outputs.cache-hit != 'true'
+        if: steps.nsh-cache.outputs.cache-hit != 'true'
         run: |
           sudo apt-get update
           sudo apt-get install -y clang libclang-dev
-      - name: Install Kache
-        env:
-          ARCHIVE: kache-x86_64-unknown-linux-musl.tar.gz
-          SHA256: 6dc5feb2fdcc982538869bc0d0f63ad0da2c8f1a2c22649e7707ff4eb4dbaab7
-        working-directory: ${{ runner.temp }}
-        run: |
-          curl --fail --silent --show-error --location --retry 3 -O \
-            "https://github.com/kunobi-ninja/kache/releases/download/v2.4.0/$ARCHIVE"
-          echo "$SHA256  $ARCHIVE" | shasum -a 256 --check
-          mkdir kache-bin
-          tar -xzf "$ARCHIVE" -C kache-bin kache kache-engine
-          echo "$RUNNER_TEMP/kache-bin" >> "$GITHUB_PATH"
       - run: pnpm install --frozen-lockfile
       - name: Build workspace dependencies
         run: pnpm --filter '@super-looi/nsh^...' run build
