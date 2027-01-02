@@ -967,8 +967,8 @@ test("Round 2 P0-2: button press captures visible slot semantics during deferred
 
   // Visible slot n4 still shows "Help" while committedTree mutated n4 into "Submit".
   expect(ctrl.projection.hasDeferredVisual()).toBe(true);
-  expect((ctrl.projection.getSlot("n4")?.props() as { label?: string }).label).toBe("Help");
-  expect((ctrl.projection.getCommittedNode("n4")?.props as { actionKind?: string }).actionKind).toBe("submit");
+  expect((ctrl.projection.getSlot("n4")?.props() as { label?: string } | undefined)?.label).toBe("Help");
+  expect((ctrl.projection.getCommittedNode("n4")?.props as { actionKind?: string } | undefined)?.actionKind).toBe("submit");
 
   // User taps visible "Help" -> must NOT lock submit and must be dropped!
   ctrl.onButtonPress("n4");
@@ -1086,7 +1086,6 @@ test("Round 2 P0-3: dropped Segments change rolls back stale local draft and can
 });
 
 test("Round 2 P1-1 + P1-2: removed dragging slider unfreezes on end, and button props patch refreshes selectionSummary", async () => {
-  let rev = 1;
   const mockHost: IntelligentUiHostLike = {
     open: () => JSON.stringify({ v: 1, sid: "s1", epoch: "e1" }),
     step: async (raw) => {
@@ -1099,7 +1098,6 @@ test("Round 2 P1-1 + P1-2: removed dragging slider unfreezes on end, and button 
           });
         }
         // Remove dragged slider n2 in a full tree frame (deferred visually while dragging).
-        rev = 3;
         return JSON.stringify({
           ok: true,
           result: {

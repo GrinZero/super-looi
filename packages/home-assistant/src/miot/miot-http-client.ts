@@ -113,7 +113,7 @@ export class MiotHttpClient {
     const devices = new Map<string, MiotDevice>();
     const cursors = new Set<string>();
     let cursor: string | undefined;
-    do {
+    for (;;) {
       const result = await this.post("home/device_list_page", { limit: 200, get_split_device: true, get_third_device: true, dids: [], ...(cursor ? { start_did: cursor } : {}) });
       if (!record(result)) throw new Error("miot_invalid_response");
       for (const item of rows(result.list ?? [])) {
@@ -125,7 +125,7 @@ export class MiotHttpClient {
       if (!result.has_more) break;
       if (typeof result.next_start_did !== "string" || !result.next_start_did || cursors.has(result.next_start_did) || cursors.size >= 100) throw new Error("miot_invalid_pagination");
       cursor = result.next_start_did; cursors.add(cursor);
-    } while (true);
+    }
     return [...devices.values()];
   }
 

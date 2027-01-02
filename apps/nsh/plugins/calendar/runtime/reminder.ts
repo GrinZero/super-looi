@@ -566,10 +566,10 @@ export class CalendarReminderScheduler {
         this.retryStates.delete(candidate.dedupeKey);
       }
     }
-    for (const key of [...this.retryStates.keys()]) {
+    for (const key of Array.from(this.retryStates.keys())) {
       if (!activeKeys.has(key)) this.retryStates.delete(key);
     }
-    for (const key of [...this.exhaustedKeys]) {
+    for (const key of Array.from(this.exhaustedKeys)) {
       if (!activeKeys.has(key)) this.exhaustedKeys.delete(key);
     }
   }

@@ -16,10 +16,7 @@ pub struct GeneratedPcm {
     pub rtf: f64,
 }
 
-#[cfg_attr(
-    not(any(target_os = "ios", target_os = "android", test)),
-    allow(dead_code)
-)]
+#[cfg(any(target_os = "ios", target_os = "android"))]
 fn encode_sample(sample: f32) -> [u8; 2] {
     let sample = if sample.is_finite() { sample } else { 0.0 };
     let value = (sample.clamp(-1.0, 1.0) * 32768.0)
@@ -30,10 +27,7 @@ fn encode_sample(sample: f32) -> [u8; 2] {
 
 /// Resample mono `[-1.0, 1.0]` f32 audio into mono PCM16LE bytes at `output_rate` using a
 /// Blackman-windowed sinc anti-aliasing filter (prevents 44.1 kHz -> 24 kHz high-frequency aliasing).
-#[cfg_attr(
-    not(any(target_os = "ios", target_os = "android", test)),
-    allow(dead_code)
-)]
+#[cfg(any(target_os = "ios", target_os = "android"))]
 pub(crate) fn resample_to_pcm16(samples: &[f32], input_rate: u32, output_rate: u32) -> Vec<u8> {
     if samples.is_empty() {
         return Vec::new();

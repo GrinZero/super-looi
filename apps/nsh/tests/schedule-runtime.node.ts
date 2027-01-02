@@ -8,7 +8,6 @@ import { test } from "node:test";
 import {
   ScheduleEngine,
   ScheduleError,
-  type NativeSchedulePort,
 } from "@super-looi/runtime/schedule";
 import { SqliteRuntimeStore } from "@super-looi/runtime/storage";
 import type { UserActionRef } from "@super-looi/contracts";

@@ -1,4 +1,4 @@
-(function (configJson, hostValidateTree) {
+(() => function (configJson, hostValidateTree) {
   "use strict";
 
   // Capture all required intrinsics BEFORE stripping dynamic constructors.
@@ -64,7 +64,7 @@
     if (!target) return;
     try {
       delete target[prop];
-    } catch (_e) {}
+    } catch {}
     try {
       if (target[prop] !== undefined) {
         _ObjectDefineProperty(target, prop, {
@@ -74,7 +74,7 @@
           enumerable: false,
         });
       }
-    } catch (_e) {}
+    } catch {}
   }
 
   // Strip dynamic code constructors and ambient globals.
@@ -833,7 +833,7 @@
       w: function (fn) {
         try {
           return fn();
-        } catch (_e) {
+        } catch {
           return _THREW_MARK;
         }
       },
@@ -886,7 +886,7 @@
         let k = null;
         try {
           k = keyFn();
-        } catch (_e) {
+        } catch {
           return;
         }
         const stack = rtCtx.parentPathStack;
@@ -909,7 +909,7 @@
         let arr = null;
         try {
           arr = arrFn();
-        } catch (_e) {
+        } catch {
           return;
         }
         if (!_ArrIsArray(arr) || arr.length > MAX_MAP_ITEMS) {
@@ -924,7 +924,7 @@
         let k = null;
         try {
           k = keyFn();
-        } catch (_e) {
+        } catch {
           return;
         }
         if (!isValidKey(k)) return;
@@ -934,7 +934,7 @@
         if (typeof domFn === "function") {
           try {
             dom = domFn();
-          } catch (_e) {
+          } catch {
             dom = { kind: tag, incomplete: true };
           }
         }
@@ -960,7 +960,7 @@
         let k = null;
         try {
           k = keyFn();
-        } catch (_e) {
+        } catch {
           return;
         }
         if (!isValidKey(k)) return;
@@ -1221,7 +1221,7 @@
     let raw = null;
     try {
       raw = guardThunk();
-    } catch (_e) {
+    } catch {
       return [{ t: "threw" }];
     }
     if (!_ArrIsArray(raw)) return [];
@@ -2021,4 +2021,4 @@
       return null;
     },
   };
-})
+})()

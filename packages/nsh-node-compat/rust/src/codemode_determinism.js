@@ -1,4 +1,4 @@
-(function installDeterminism(now, seed) {
+(() => function installDeterminism(now, seed) {
   "use strict";
   let state = seed >>> 0;
   Math.random = () => {
@@ -46,4 +46,4 @@
   globalThis.Date = VirtualDate;
   delete globalThis.WeakRef;
   delete globalThis.FinalizationRegistry;
-})
+})()

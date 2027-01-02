@@ -51,8 +51,10 @@ export function normalizeGeminiBaseUrl(raw?: string): string {
   return trimmed;
 }
 
+const ANSI_ESCAPE_RE = new RegExp(`${String.fromCharCode(0x1b)}\\[[0-9;?]*[a-zA-Z]`, "g");
+
 export function plainTerminalText(raw: string): string {
-  return raw.replace(/\u001b\[[0-9;?]*[a-zA-Z]/g, "").replace(/\r/g, "");
+  return raw.replace(ANSI_ESCAPE_RE, "").replace(/\r/g, "");
 }
 
 export function receiptSucceeded(receipt: CliReceipt): boolean {

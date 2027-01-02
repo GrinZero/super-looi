@@ -3,8 +3,30 @@ use nsh_testing::{Headless, compile_tsx};
 use std::{net::TcpListener, time::Duration};
 use tokio_tungstenite::tungstenite::{
     self, Message,
-    handshake::server::{Request, Response},
+    handshake::server::{Callback, ErrorResponse, Request, Response},
 };
+
+struct AuthHeaderCallback {
+    rejected: bool,
+}
+
+impl Callback for AuthHeaderCallback {
+    fn on_request(self, request: &Request, response: Response) -> Result<Response, ErrorResponse> {
+        assert_eq!(
+            request.headers()["Authorization"],
+            "Bearer fixture-voice-key"
+        );
+        assert_eq!(request.uri().query(), Some("model=moss-live-1.0"));
+        if self.rejected {
+            Err(tungstenite::http::Response::builder()
+                .status(403)
+                .body(Some("voice model permission denied".into()))
+                .unwrap())
+        } else {
+            Ok(response)
+        }
+    }
+}
 
 #[test]
 fn builtin_websocket_carries_authorization_pcm_ping_and_http_rejections() -> Result<(), String> {
@@ -19,22 +41,7 @@ fn builtin_websocket_carries_authorization_pcm_ping_and_http_rejections() -> Res
             stream
                 .set_read_timeout(Some(Duration::from_secs(10)))
                 .unwrap();
-            let connection =
-                tungstenite::accept_hdr(stream, move |request: &Request, response: Response| {
-                    assert_eq!(
-                        request.headers()["Authorization"],
-                        "Bearer fixture-voice-key"
-                    );
-                    assert_eq!(request.uri().query(), Some("model=moss-live-1.0"));
-                    if rejected {
-                        Err(tungstenite::http::Response::builder()
-                            .status(403)
-                            .body(Some("voice model permission denied".into()))
-                            .unwrap())
-                    } else {
-                        Ok(response)
-                    }
-                });
+            let connection = tungstenite::accept_hdr(stream, AuthHeaderCallback { rejected });
             if rejected {
                 assert!(connection.is_err());
                 return;

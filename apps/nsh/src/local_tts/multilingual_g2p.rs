@@ -62,10 +62,7 @@ pub fn build_ipa_alias_map(tokens_txt: &str) -> HashMap<String, String> {
 }
 
 /// Format extra lexicon lines (`<alias> <token> 0`) for every entry in `alias_map`.
-#[cfg_attr(
-    not(any(target_os = "ios", target_os = "android", test)),
-    allow(dead_code)
-)]
+#[cfg(any(target_os = "ios", target_os = "android"))]
 pub fn format_augmented_lexicon_entries(alias_map: &HashMap<String, String>) -> String {
     let mut entries: Vec<(&String, &String)> = alias_map.iter().collect();
     entries.sort_by(|a, b| a.1.cmp(b.1));
@@ -1191,7 +1188,7 @@ fn en_read_under_1000(n: u64, out: &mut Vec<String>) {
     }
     if rem >= 20 {
         out.push(TENS[rem / 10].to_owned());
-        if rem % 10 > 0 {
+        if !rem.is_multiple_of(10) {
             out.push(ONES[rem % 10].to_owned());
         }
     } else if rem > 0 {

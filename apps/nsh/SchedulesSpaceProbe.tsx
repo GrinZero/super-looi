@@ -2,7 +2,7 @@ import { computed, host, locale, mount, signal, Text, View } from "nsh";
 import { ActionButton, Panel, TextField } from "./ui/Controls";
 import { ManagementShell } from "./ui/ManagementShell";
 import { RetainedPage } from "./ui/RetainedPage";
-import { bindLocale, formatDate, resolveLocale, t } from "./i18n";
+import { bindLocale, resolveLocale, t } from "./i18n";
 import {
   isWithinQuietHours,
   parseCron,

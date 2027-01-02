@@ -17,8 +17,6 @@ use std::{
 pub const GATE_SAMPLE_RATE_HZ: u64 = 16_000;
 #[cfg(test)]
 pub const GATE_FRAME_SAMPLES: usize = 320; // 20 ms @ 16 kHz
-#[cfg(test)]
-pub const GATE_FRAME_BYTES: usize = GATE_FRAME_SAMPLES * 2;
 
 /// Independent hangovers after playback ends or is interrupted.
 pub const PLAYBACK_HANGOVER_SAMPLES: u64 = 7_200; // 450 ms @ 16 kHz
@@ -498,6 +496,14 @@ impl Default for EchoGate {
     }
 }
 
+/// Active playback sources accompanying a capture chunk.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct PlaybackActivity {
+    pub playback: bool,
+    pub speech_cue: bool,
+    pub system_tts: bool,
+}
+
 impl EchoGate {
     pub fn active_source(
         playback_active: bool,
@@ -631,7 +637,7 @@ impl EchoGate {
             return 0.0;
         }
         let mut sum_sq = 0.0_f64;
-        for pair in bytes.chunks_exact(2) {
+        for pair in bytes.as_chunks::<2>().0 {
             let s = f64::from(i16::from_le_bytes([pair[0], pair[1]])) / 32768.0;
             sum_sq += s * s;
         }
@@ -641,7 +647,7 @@ impl EchoGate {
     fn candidate_is_consistent_echo(&mut self, ref_tracker: &EchoRefTracker) -> bool {
         self.corr_near_scratch.clear();
         for chunk in &self.pending {
-            for pair in chunk.pcm.chunks_exact(2) {
+            for pair in chunk.pcm.as_chunks::<2>().0 {
                 self.corr_near_scratch
                     .push(f32::from(i16::from_le_bytes([pair[0], pair[1]])) / 32768.0);
             }
@@ -655,7 +661,7 @@ impl EchoGate {
 
     fn push_open_tail(&mut self, bytes: &[u8]) {
         let cap = CORR_WINDOW_SAMPLES * 4;
-        for pair in bytes.chunks_exact(2) {
+        for pair in bytes.as_chunks::<2>().0 {
             if self.recent_open_tail.len() >= cap {
                 self.recent_open_tail.pop_front();
             }
@@ -668,7 +674,7 @@ impl EchoGate {
         self.recent_open_tail.clear();
         let cap = CORR_WINDOW_SAMPLES * 4;
         for chunk in &self.pending {
-            for pair in chunk.pcm.chunks_exact(2) {
+            for pair in chunk.pcm.as_chunks::<2>().0 {
                 if self.recent_open_tail.len() >= cap {
                     self.recent_open_tail.pop_front();
                 }
@@ -753,12 +759,15 @@ impl EchoGate {
         &mut self,
         bytes: &[u8],
         sample_ts: u64,
-        playback_active: bool,
-        speech_cue_active: bool,
-        system_tts_active: bool,
+        activity: PlaybackActivity,
         ref_tracker: &EchoRefTracker,
         out: &mut Vec<EmittedChunk>,
     ) {
+        let PlaybackActivity {
+            playback: playback_active,
+            speech_cue: speech_cue_active,
+            system_tts: system_tts_active,
+        } = activity;
         out.clear();
         let sample_count = bytes.len() / 2;
         if sample_count == 0 {
@@ -1098,6 +1107,14 @@ mod tests {
         out
     }
 
+    fn act(playback: bool, speech_cue: bool, system_tts: bool) -> PlaybackActivity {
+        PlaybackActivity {
+            playback,
+            speech_cue,
+            system_tts,
+        }
+    }
+
     #[test]
     fn suppresses_playback_and_hangover_echo_without_delayed_flush() {
         let mut gate = EchoGate::default();
@@ -1114,9 +1131,7 @@ mod tests {
             gate.process_chunk(
                 &echo,
                 sample,
-                true,
-                false,
-                false,
+                act(true, false, false),
                 &ref_tracker,
                 &mut emitted,
             );
@@ -1131,9 +1146,7 @@ mod tests {
             gate.process_chunk(
                 &echo,
                 sample,
-                false,
-                false,
-                false,
+                act(false, false, false),
                 &ref_tracker,
                 &mut emitted,
             );
@@ -1152,9 +1165,7 @@ mod tests {
         gate.process_chunk(
             &echo,
             sample,
-            false,
-            false,
-            false,
+            act(false, false, false),
             &ref_tracker,
             &mut emitted,
         );
@@ -1169,7 +1180,13 @@ mod tests {
         let loud = tone_frame(6_000, GATE_FRAME_SAMPLES);
         let mut emitted = Vec::new();
 
-        gate.process_chunk(&loud, 0, false, false, true, &ref_tracker, &mut emitted);
+        gate.process_chunk(
+            &loud,
+            0,
+            act(false, false, true),
+            &ref_tracker,
+            &mut emitted,
+        );
         gate.note_playback_activity(PlaybackSource::SystemTts, 320);
         let tts_stop = 320u64;
         let mut sample = tts_stop;
@@ -1177,9 +1194,7 @@ mod tests {
             gate.process_chunk(
                 &loud,
                 sample,
-                true,
-                false,
-                false,
+                act(true, false, false),
                 &ref_tracker,
                 &mut emitted,
             );
@@ -1205,9 +1220,7 @@ mod tests {
             gate2.process_chunk(
                 &tone_frame(7_000, GATE_FRAME_SAMPLES),
                 sample2,
-                false,
-                false,
-                false,
+                act(false, false, false),
                 &ref_tracker,
                 &mut emitted,
             );
@@ -1234,9 +1247,7 @@ mod tests {
         gate.process_chunk(
             &tone_frame(0, GATE_FRAME_SAMPLES),
             sample,
-            false,
-            true,
-            false,
+            act(false, true, false),
             &ref_tracker,
             &mut emitted,
         );
@@ -1248,9 +1259,7 @@ mod tests {
             gate.process_chunk(
                 &tone_frame(0, GATE_FRAME_SAMPLES),
                 sample,
-                false,
-                false,
-                false,
+                act(false, false, false),
                 &ref_tracker,
                 &mut emitted,
             );
@@ -1261,9 +1270,7 @@ mod tests {
             gate.process_chunk(
                 &tone_frame(0, GATE_FRAME_SAMPLES),
                 sample,
-                true,
-                false,
-                false,
+                act(true, false, false),
                 &ref_tracker,
                 &mut emitted,
             );
@@ -1278,9 +1285,7 @@ mod tests {
             gate.process_chunk(
                 &mid_speech,
                 sample,
-                true,
-                false,
-                false,
+                act(true, false, false),
                 &ref_tracker,
                 &mut emitted,
             );
@@ -1306,7 +1311,13 @@ mod tests {
         let mut sample = 0u64;
         let mut nonzero_a = 0usize;
         for _ in 0..6 {
-            gate_a.process_chunk(&low, sample, true, false, false, &ref_tracker, &mut emitted);
+            gate_a.process_chunk(
+                &low,
+                sample,
+                act(true, false, false),
+                &ref_tracker,
+                &mut emitted,
+            );
             nonzero_a += emitted.iter().filter(|c| !c.suppressed).count();
             sample += GATE_FRAME_SAMPLES as u64;
         }
@@ -1314,9 +1325,7 @@ mod tests {
             gate_a.process_chunk(
                 &sil,
                 sample,
-                false,
-                false,
-                false,
+                act(false, false, false),
                 &ref_tracker,
                 &mut emitted,
             );
@@ -1336,20 +1345,38 @@ mod tests {
         // then unprotected silence frame -> the 4 protected frames MUST be emitted as silence.
         let mut gate_b = EchoGate::default();
         let cand = tone_frame(3_200, GATE_FRAME_SAMPLES);
-        gate_b.process_chunk(&sil, 0, true, false, false, &ref_tracker, &mut emitted);
+        gate_b.process_chunk(&sil, 0, act(true, false, false), &ref_tracker, &mut emitted);
         let mut ts = 320u64;
         for _ in 0..19 {
-            gate_b.process_chunk(&sil, ts, false, false, false, &ref_tracker, &mut emitted);
+            gate_b.process_chunk(
+                &sil,
+                ts,
+                act(false, false, false),
+                &ref_tracker,
+                &mut emitted,
+            );
             ts += 320;
         }
         let mut protected_out = Vec::new();
         for _ in 0..4 {
-            gate_b.process_chunk(&cand, ts, false, false, false, &ref_tracker, &mut emitted);
+            gate_b.process_chunk(
+                &cand,
+                ts,
+                act(false, false, false),
+                &ref_tracker,
+                &mut emitted,
+            );
             protected_out.extend(emitted.iter().cloned());
             ts += 320;
         }
         // Expiry frame (unprotected silence)
-        gate_b.process_chunk(&sil, ts, false, false, false, &ref_tracker, &mut emitted);
+        gate_b.process_chunk(
+            &sil,
+            ts,
+            act(false, false, false),
+            &ref_tracker,
+            &mut emitted,
+        );
         protected_out.extend(emitted.iter().cloned());
         for chunk in protected_out.iter().filter(|c| c.sample_ts < ts) {
             assert!(
@@ -1376,9 +1403,7 @@ mod tests {
             gate.process_chunk(
                 &user_10ms,
                 sample,
-                false,
-                true,
-                false,
+                act(false, true, false),
                 &ref_tracker,
                 &mut emitted,
             );
@@ -1404,9 +1429,7 @@ mod tests {
             gate.process_chunk(
                 &cand,
                 sample,
-                true,
-                false,
-                false,
+                act(true, false, false),
                 &ref_tracker,
                 &mut emitted,
             );
@@ -1420,9 +1443,7 @@ mod tests {
         gate.process_chunk(
             &cand,
             sample,
-            true,
-            false,
-            false,
+            act(true, false, false),
             &ref_tracker,
             &mut emitted,
         );
@@ -1432,9 +1453,7 @@ mod tests {
             gate.process_chunk(
                 &tone_frame(6_500, GATE_FRAME_SAMPLES),
                 sample + i * GATE_FRAME_SAMPLES as u64,
-                true,
-                false,
-                false,
+                act(true, false, false),
                 &ref_tracker,
                 &mut emitted,
             );
@@ -1445,9 +1464,7 @@ mod tests {
         gate.process_chunk(
             &tone_frame(1_500, GATE_FRAME_SAMPLES),
             after_mute,
-            true,
-            false,
-            false,
+            act(true, false, false),
             &ref_tracker,
             &mut emitted,
         );

@@ -103,12 +103,11 @@ class SimulatedTabletopRig {
       }
 
       this.imuSeq += 1;
-      for (const wake of [...this.imuWaiters]) {
+      for (const wake of Array.from(this.imuWaiters)) {
         wake();
       }
       this.imuWaiters.clear();
     }, 12);
-    (this.tickTimer as ReturnType<typeof setInterval> & { unref?: () => void }).unref?.();
   }
 
   stopPhysics(): void {
@@ -116,7 +115,7 @@ class SimulatedTabletopRig {
       clearInterval(this.tickTimer);
       this.tickTimer = null;
     }
-    for (const wake of [...this.imuWaiters]) {
+    for (const wake of Array.from(this.imuWaiters)) {
       wake();
     }
     this.imuWaiters.clear();
@@ -184,7 +183,6 @@ class SimulatedTabletopRig {
   }
 
   createMotionPort(): NativeDeviceMotionPort {
-    const rig = this;
     const sessions = new Set<string>();
     return {
       availability: () => "available",
@@ -193,42 +191,41 @@ class SimulatedTabletopRig {
         return sessionId;
       },
       status: (sessionId) => (sessions.has(sessionId) ? "streaming" : "closed"),
-      latestSample: (sessionId) => (sessions.has(sessionId) ? rig.makeSample() : null),
+      latestSample: (sessionId) => (sessions.has(sessionId) ? this.makeSample() : null),
       readNextSample: async (sessionId, afterSeq) => {
         if (!sessions.has(sessionId)) {
           throw new Error("[stage=mock.motion code=ERR_DEVICE_MOTION_SESSION_CLOSED] closed");
         }
-        if (rig.imuSeq <= afterSeq) {
+        if (this.imuSeq <= afterSeq) {
           await new Promise<void>((resolve) => {
-            rig.imuWaiters.add(resolve);
+            this.imuWaiters.add(resolve);
           });
         }
         if (!sessions.has(sessionId)) {
           throw new Error("[stage=mock.motion code=ERR_DEVICE_MOTION_SESSION_CLOSED] closed");
         }
-        return rig.makeSample();
+        return this.makeSample();
       },
       resetHeading: (_sessionId, headingDeg) => {
-        rig.headingDeg = headingDeg;
-        rig.imuSeq += 1;
-        return rig.makeSample();
+        this.headingDeg = headingDeg;
+        this.imuSeq += 1;
+        return this.makeSample();
       },
       stopSession: (sessionId) => {
         sessions.delete(sessionId);
-        for (const wake of [...rig.imuWaiters]) wake();
-        rig.imuWaiters.clear();
+        for (const wake of Array.from(this.imuWaiters)) wake();
+        this.imuWaiters.clear();
       },
       setForeground: () => {},
       stopAll: () => {
         sessions.clear();
-        for (const wake of [...rig.imuWaiters]) wake();
-        rig.imuWaiters.clear();
+        for (const wake of Array.from(this.imuWaiters)) wake();
+        this.imuWaiters.clear();
       },
     };
   }
 
   createCameraPort(): NativeDeviceCameraPort {
-    const rig = this;
     const sessions = new Map<string, boolean>();
     return {
       permission: () => "granted",
@@ -248,8 +245,8 @@ class SimulatedTabletopRig {
         capturedMonotonicMs: Date.now(),
         facesMonotonicMs: Date.now(),
         hfovDeg: 64,
-        seq: ++rig.camSeq,
-        faces: rig.visibleFaces(),
+        seq: ++this.camSeq,
+        faces: this.visibleFaces(),
       }),
       captureFrame: async (): Promise<NativeDeviceCameraFrame> => ({
         jpeg: new Uint8Array([0xff, 0xd8, 0xff, 0xd9]),
@@ -260,12 +257,12 @@ class SimulatedTabletopRig {
         capturedMonotonicMs: Date.now(),
         facesMonotonicMs: Date.now(),
         hfovDeg: 64,
-        seq: ++rig.camSeq,
-        faces: rig.visibleFaces(),
+        seq: ++this.camSeq,
+        faces: this.visibleFaces(),
       }),
       captureCroppedPortrait: async (opts) => {
-        rig.croppedCalls.push({ portraitId: opts.portraitId, x: opts.x, y: opts.y });
-        const id = opts.portraitId ?? `crop_${rig.croppedCalls.length}`;
+        this.croppedCalls.push({ portraitId: opts.portraitId, x: opts.x, y: opts.y });
+        const id = opts.portraitId ?? `crop_${this.croppedCalls.length}`;
         return {
           uri: `file:///tmp/portraits/${id}.jpg`,
           portraitId: id,
@@ -276,7 +273,7 @@ class SimulatedTabletopRig {
         };
       },
       deletePortrait: (idOrUri) => {
-        rig.deletedPortraits.push(idOrUri);
+        this.deletedPortraits.push(idOrUri);
         return true;
       },
       closeSession: (sessionId) => {

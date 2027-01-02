@@ -389,7 +389,7 @@ export class FrameFragmentAssembler {
       }
       bucket = {
         sum,
-        parts: new Array<Uint8Array | undefined>(sum),
+        parts: Array.from<Uint8Array | undefined>({ length: sum }),
         received: 0,
         createdAt: nowMs,
       };

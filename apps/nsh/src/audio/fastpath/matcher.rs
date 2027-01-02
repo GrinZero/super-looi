@@ -12,16 +12,12 @@ use super::vocab::{
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+#[derive(Default)]
 pub enum RiskTier {
     SafeFast,
+    #[default]
     GuardCloud,
     Forbidden,
-}
-
-impl Default for RiskTier {
-    fn default() -> Self {
-        Self::GuardCloud
-    }
 }
 
 impl RiskTier {
@@ -102,7 +98,6 @@ fn default_risk_tier() -> String {
 #[derive(Clone, Debug)]
 pub struct CompiledOption {
     pub value: String,
-    pub label: String,
     pub phrase_texts: Vec<String>,
     pub phrase_phonemes: Vec<Vec<u16>>,
 }
@@ -156,7 +151,6 @@ pub struct MatchResult {
 #[derive(Clone, Debug, Default)]
 pub struct DynamicEntityIndex {
     pub version: u64,
-    pub raw_json: String,
     pub entities: Vec<CompiledEntity>,
 }
 
@@ -166,7 +160,6 @@ impl DynamicEntityIndex {
         if trimmed.is_empty() {
             return Ok(Self {
                 version,
-                raw_json: "{}".to_owned(),
                 entities: Vec::new(),
             });
         }
@@ -257,7 +250,7 @@ impl DynamicEntityIndex {
                 .collect();
 
             let controls: Vec<CompiledControl> =
-                spec.controls.iter().map(|c| compile_control(c)).collect();
+                spec.controls.iter().map(compile_control).collect();
 
             let room_normalized = spec.room.as_deref().unwrap_or("").trim().to_owned();
             compiled.push(CompiledEntity {
@@ -273,7 +266,6 @@ impl DynamicEntityIndex {
 
         Ok(Self {
             version,
-            raw_json: index_json.to_owned(),
             entities: compiled,
         })
     }
@@ -643,7 +635,6 @@ fn compile_control(spec: &FastPathControlSpec) -> CompiledControl {
                 .collect();
             CompiledOption {
                 value: opt.value.clone(),
-                label: opt.label.clone(),
                 phrase_texts,
                 phrase_phonemes,
             }

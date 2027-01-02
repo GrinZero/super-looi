@@ -9,7 +9,7 @@ fn decode_base64_bytes(input: &str) -> std::io::Result<Vec<u8>> {
         return Ok(Vec::new());
     }
     let bytes = input.as_bytes();
-    if bytes.len() % 4 != 0 {
+    if !bytes.len().is_multiple_of(4) {
         return Err(std::io::Error::new(
             std::io::ErrorKind::InvalidInput,
             "invalid base64 length",
@@ -33,7 +33,7 @@ fn decode_base64_bytes(input: &str) -> std::io::Result<Vec<u8>> {
         }
     };
     let mut out = Vec::with_capacity((bytes.len() / 4) * 3);
-    for (idx, chunk) in bytes.chunks_exact(4).enumerate() {
+    for (idx, chunk) in bytes.as_chunks::<4>().0.iter().enumerate() {
         let is_last = idx + 1 == bytes.len() / 4;
         let pad = usize::from(chunk[2] == b'=') + usize::from(chunk[3] == b'=');
         if chunk[0] == b'='
@@ -228,18 +228,17 @@ fn run(s: &Sandbox, op: &str, v: &Value) -> std::io::Result<Value> {
     })
 }
 
+type WatchEntry = (
+    notify::RecommendedWatcher,
+    std::sync::mpsc::Receiver<notify::Result<notify::Event>>,
+    std::sync::Arc<std::sync::atomic::AtomicBool>,
+);
+
 pub struct Handles {
     next: u64,
     files: std::collections::HashMap<u64, cap_std::fs::File>,
     root: std::path::PathBuf,
-    watches: std::collections::HashMap<
-        u64,
-        (
-            notify::RecommendedWatcher,
-            std::sync::mpsc::Receiver<notify::Result<notify::Event>>,
-            std::sync::Arc<std::sync::atomic::AtomicBool>,
-        ),
-    >,
+    watches: std::collections::HashMap<u64, WatchEntry>,
 }
 impl Handles {
     pub fn close_all(&mut self) {

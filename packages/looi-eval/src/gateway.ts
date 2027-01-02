@@ -411,7 +411,7 @@ export class EvalModelGateway implements EvalGatewayHandle {
                 model: spec,
                 streamFn: (m, c, opts) =>
                   models.streamSimple(m, c, {
-                    ...(opts ?? {}),
+                    ...opts,
                     ...(spec.reasoning && !(opts as { reasoning?: unknown } | undefined)?.reasoning
                       ? { reasoning: "low" as const }
                       : {}),
@@ -510,7 +510,7 @@ export async function runWithConcurrency<T, R>(
 ): Promise<R[]> {
   if (items.length === 0) return [];
   const cap = Math.max(1, Math.min(concurrency, items.length));
-  const results = new Array<R>(items.length);
+  const results = Array.from<R>({ length: items.length });
   let cursor = 0;
 
   const runners = Array.from({ length: cap }, async () => {

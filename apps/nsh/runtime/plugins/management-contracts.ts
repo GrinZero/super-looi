@@ -29,7 +29,12 @@ export interface PluginManagementCapability {
   revokePhone?(actorId: string): void;
   subscribePhone?(listener: (actorId: string, updatedAt: number) => void): void;
   getOverview(): Promise<MobileOverviewSnapshot>;
-  listTasks(options?: { readonly offset?: number; readonly limit?: number }): Promise<MobileTasksPage>;
+  listTasks(options?: {
+    readonly offset?: number;
+    readonly limit?: number;
+    readonly query?: string;
+    readonly status?: string;
+  }): Promise<MobileTasksPage>;
   getTask(taskId: string): Promise<MobileTaskDetail>;
   exportTaskTrace(taskId: string): Promise<MobileTaskTraceExport>;
   cancelTask(taskId: string, origin: RemoteManagementOrigin): Promise<MobileCancelTaskResult>;

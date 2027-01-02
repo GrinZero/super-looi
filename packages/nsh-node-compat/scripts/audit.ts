@@ -3,7 +3,7 @@ import { nshPiCodingToolsPlugin } from "../src/pi-coding-bundler.js";
 import { nshCodemodePlugin } from "../src/codemode-bundler.js";
 import { build } from "esbuild";
 import { writeFile, mkdir, readFile } from "node:fs/promises";
-import { resolve, relative } from "node:path";
+import { resolve } from "node:path";
 import { nshNodeCompatPlugin } from "../src/bundler.js";
 const root = resolve(import.meta.dirname, "..");
 const repo = resolve(root, "../..");

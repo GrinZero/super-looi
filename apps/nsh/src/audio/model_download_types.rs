@@ -131,11 +131,13 @@ pub struct InspectModelSnapshot {
     pub error: Option<DownloadErrorInfo>,
 }
 
+pub type DiskSpaceFn = Arc<dyn Fn(&Path) -> Result<u64, DownloadErrorInfo> + Send + Sync>;
+
 #[derive(Clone)]
 pub struct DownloaderConfig {
     pub disk_space_margin_bytes: u64,
     pub stall_timeout: Duration,
-    pub disk_space_fn: Arc<dyn Fn(&Path) -> Result<u64, DownloadErrorInfo> + Send + Sync>,
+    pub disk_space_fn: DiskSpaceFn,
 }
 
 impl Default for DownloaderConfig {

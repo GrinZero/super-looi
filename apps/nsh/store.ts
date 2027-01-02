@@ -39,7 +39,6 @@ import {
   lifecycle,
   locale,
   openUrl,
-  platform,
   reduceMotion,
   setColorScheme,
   signal,
@@ -67,13 +66,14 @@ import {
   type LocalTtsSnapshot,
   type LocalTtsSpeakOptions,
   type LocalTtsSpeakResult,
-  type VoiceMemoryObserver,
   type VoiceExpressionRequest,
   type VoiceExpressionResult,
   type CanonicalFaceExpression,
   MiotLoginFlow,
   type OpenAiKeyVerificationFailure,
   type VoiceState,
+  type VoiceConversationMessage,
+  type VoiceConversationSnapshot,
   type VoiceConfigurationSnapshot,
   type CascadedModelId,
   type CascadedModelsSnapshot,
@@ -103,7 +103,6 @@ import {
   type PluginSnapshot,
   type PluginStagePresentation,
   type ResumableStageView,
-  type NativeStep,
   type NativeTask,
   type NativeTaskPage,
   type UiAction,
@@ -122,7 +121,6 @@ import {
   type UpdateScheduleRuleInput,
   type NativePermissionStatusResult,
   type NativeScheduleExactAlarmStatus,
-  type NativeScheduleHost,
   type CreateWorkItemInput,
   type UpdateWorkItemInput,
   type WorkItem,
@@ -396,6 +394,8 @@ export function createAppStore() {
   const requestedModelsSubTab = signal<"tiers" | "providers" | null>(null);
   const pluginInspectStack = signal<string[]>([]);
   const taskDetailLoading = signal(false);
+  const taskHistoryLoading = signal(false);
+  const taskHistoryError = signal("");
   const scheduleLoading = signal(false);
   const videoLoginReturnSubView = signal<HomeSubView>("services");
   type SpaceReturnTarget = {
@@ -430,6 +430,19 @@ export function createAppStore() {
     transcript: "",
     error: "",
   });
+  const voiceConversationId = signal("");
+  const voiceConversationMessages = signal<readonly VoiceConversationMessage[]>([]);
+  const syncVoiceConversation = (snapshot?: VoiceConversationSnapshot) => {
+    voiceConversationId.set(snapshot?.conversationId ?? "");
+    voiceConversationMessages.set(
+      snapshot?.messages
+        ? snapshot.messages.map((message) => ({
+            role: message.role,
+            content: message.content,
+          }))
+        : [],
+    );
+  };
   const voiceAudioLevel = signal(0);
   const voiceConfigured = signal(false);
   const voiceConfiguredProviders = signal<Record<string, boolean>>({});
@@ -493,7 +506,7 @@ export function createAppStore() {
     }
     applyVoiceConfigSnapshot(resolved as VoiceConfigurationSnapshot);
   };
-  let voiceTaskCoordinator: VoiceTaskCoordinator | undefined;
+  const voiceTaskCoordinator: VoiceTaskCoordinator | undefined = undefined;
   const localTtsState = signal<LocalTtsSnapshot>(INITIAL_LOCAL_TTS_SNAPSHOT);
   const localTtsBusy = signal(false);
   let localTtsNextCallId = 0;
@@ -507,17 +520,6 @@ export function createAppStore() {
     localTtsActiveCallIds.clear();
     localTtsBusy.set(false);
     localTts?.stop();
-  };
-  let voiceMemoryObserver: VoiceMemoryObserver | undefined;
-  const stopVoiceSessionMotion = () => {
-    if (!alive || !runtime) return;
-    void runtime.wakeOrientation.preempt("voice_stop").catch(() => {});
-    void runtime.body
-      .stopNonPluginMotion()
-      .then((next) => {
-        if (alive) syncBodyStatus(next);
-      })
-      .catch(() => {});
   };
   const activeSpace = signal<AppSpace>("face");
   const plugins = signal<PluginSnapshot[]>([]);
@@ -1011,6 +1013,10 @@ export function createAppStore() {
     }
   };
   const tasks = signal<NativeTaskPage>({ total: 0, offset: 0, items: [] });
+  const taskSearchQuery = signal("");
+  const taskStatusFilter = signal<
+    "all" | "active" | "succeeded" | "failed" | "cancelled" | "needs_selection" | "unknown"
+  >("all");
   const task = signal<NativeTask | undefined>(undefined);
   const activeTasks = signal<NativeActiveTaskSummary[]>([]);
   let liveShellBuffer: Record<string, LiveShellOutputBuffer> = {};
@@ -1018,6 +1024,53 @@ export function createAppStore() {
   let shellFlushTimer: ReturnType<typeof setTimeout> | undefined;
   let taskActivityCoalesceTimer: ReturnType<typeof setTimeout> | undefined;
   let taskActivityPendingHistoryChanged = false;
+  let taskSearchDebounceTimer: ReturnType<typeof setTimeout> | undefined;
+  let taskHistoryRequestSeq = 0;
+  const TASK_SEARCH_DEBOUNCE_MS = 280;
+  const cancelTaskSearchDebounce = () => {
+    if (taskSearchDebounceTimer) {
+      clearTimeout(taskSearchDebounceTimer);
+      taskSearchDebounceTimer = undefined;
+    }
+  };
+  const classifyTaskHistoryError = (error: unknown): string => {
+    const code =
+      error && typeof error === "object" && "code" in error
+        ? String((error as { code?: unknown }).code ?? "")
+        : "";
+    const name =
+      error && typeof error === "object" && "name" in error
+        ? String((error as { name?: unknown }).name ?? "")
+        : "";
+    const message =
+      error instanceof Error
+        ? error.message
+        : typeof error === "string"
+          ? error
+          : "";
+    if (
+      code === "ETIMEDOUT" ||
+      code === "ERR_RPC_TIMEOUT" ||
+      name === "TimeoutError" ||
+      /\b(?:timed?\s*out|timeout)\b/i.test(message)
+    ) {
+      return "@looi:taskHistoryLoadTimeout";
+    }
+    return "@looi:taskHistoryLoadFailed";
+  };
+  const applyTaskPage = (page: NativeTaskPage, offset: number) => {
+    if (!runtime) return;
+    const currentId = task()?.id;
+    const preferredId =
+      currentId && (offset === tasks().offset || page.items.some((item) => item.id === currentId))
+        ? currentId
+        : windowSize().width >= 600
+          ? page.items[0]?.id
+          : undefined;
+    const selectedTask = preferredId ? runtime.agent.history.details(preferredId) : undefined;
+    tasks.set(page);
+    task.set(selectedTask);
+  };
   const flushShellOutputsNow = () => {
     if (shellFlushTimer) {
       clearTimeout(shellFlushTimer);
@@ -1039,7 +1092,15 @@ export function createAppStore() {
         }
       }
       if (activeSpace() !== "tasks") return;
-      const page = historyChanged ? runtime.agent.history.page(tasks().offset) : undefined;
+      const skipPageRefresh =
+        typeof runtime.agent.history.fetchPage === "function" && taskHistoryLoading();
+      const page =
+        historyChanged && !skipPageRefresh
+          ? runtime.agent.history.page(tasks().offset, 10, {
+              query: taskSearchQuery().trim(),
+              status: taskStatusFilter(),
+            })
+          : undefined;
       const id = pendingInspectTaskId ?? task()?.id ?? (windowSize().width >= 600 ? page?.items[0]?.id : undefined);
       if (id) {
         const resolved = runtime.agent.history.details(id);
@@ -1168,7 +1229,7 @@ export function createAppStore() {
   let unsubscribeShellOutput: (() => void) | undefined;
   let unsubscribeWorkItems: (() => void) | undefined;
   let unsubscribeScheduleActivity: (() => void) | undefined;
-  let unsubscribeScheduleInteractions: (() => void) | undefined;
+  const unsubscribeScheduleInteractions: (() => void) | undefined = undefined;
   let scheduleMinuteTimer: ReturnType<typeof setTimeout> | undefined;
   let runtime: NativeRuntime | undefined,
     runtimeClient: RuntimeClient | undefined,
@@ -1874,6 +1935,10 @@ export function createAppStore() {
             notify(state.error, VOICE_ERROR_NOTIFY_OPTIONS);
           }
         },
+        onVoiceConversation: (snapshot) => {
+          if (!alive) return;
+          syncVoiceConversation(snapshot);
+        },
         onVoiceAudioLevel: (level) => {
           if (!alive) return;
           const prev = voiceAudioLevel();
@@ -2200,6 +2265,9 @@ export function createAppStore() {
       opened.wakeOrientation.setEnabled(voice.snapshot().wakeAutoTurnEnabled !== false);
       syncVoiceConfig(voice.configuration());
       voiceState.set(voice.snapshot());
+      if (typeof voice.conversationSnapshot === "function") {
+        syncVoiceConversation(voice.conversationSnapshot());
+      }
       unsubscribeCascadedModels = voice.subscribeCascadedModels((snap) => {
         if (alive) {
           cascadedModels.set(snap);
@@ -2329,6 +2397,7 @@ export function createAppStore() {
     if (scheduleMinuteTimer) clearTimeout(scheduleMinuteTimer);
     if (shellFlushTimer) clearTimeout(shellFlushTimer);
     if (taskActivityCoalesceTimer) clearTimeout(taskActivityCoalesceTimer);
+    cancelTaskSearchDebounce();
     homeLogin?.cancel();
     pluginForeground.release();
     pluginBackground.release();
@@ -3445,6 +3514,8 @@ export function createAppStore() {
       });
     },
     voiceState: () => ({ ...voiceState(), error: translateMessage(voiceState().error) }),
+    voiceConversationId: () => voiceConversationId(),
+    voiceConversationMessages: () => voiceConversationMessages(),
     voiceAudioLevel: () => voiceAudioLevel(),
     voiceConfigured: () => voiceConfigured(),
     isVoiceProviderConfigured: (providerId: string) =>
@@ -4736,21 +4807,73 @@ export function createAppStore() {
         return false;
       }
     },
-    refreshTasks(offset = 0) {
+    taskSearchQuery: () => taskSearchQuery(),
+    setTaskSearchQuery(query: string) {
+      if (taskSearchQuery() === query) return;
+      taskSearchQuery.set(query);
+      cancelTaskSearchDebounce();
+      if (!query.trim()) {
+        void api.refreshTasks(0);
+        return;
+      }
+      taskSearchDebounceTimer = setTimeout(() => {
+        taskSearchDebounceTimer = undefined;
+        if (!alive) return;
+        void api.refreshTasks(0);
+      }, TASK_SEARCH_DEBOUNCE_MS);
+    },
+    taskStatusFilter: () => taskStatusFilter(),
+    setTaskStatusFilter(
+      status: "all" | "active" | "succeeded" | "failed" | "cancelled" | "needs_selection" | "unknown",
+    ) {
+      if (taskStatusFilter() === status) return;
+      taskStatusFilter.set(status);
+      cancelTaskSearchDebounce();
+      void api.refreshTasks(0);
+    },
+    clearTaskFilters() {
+      const hadPendingDebounce = Boolean(taskSearchDebounceTimer);
+      cancelTaskSearchDebounce();
+      const changed = taskSearchQuery() !== "" || taskStatusFilter() !== "all";
+      taskSearchQuery.set("");
+      taskStatusFilter.set("all");
+      if (changed || hadPendingDebounce || tasks().offset !== 0) {
+        void api.refreshTasks(0);
+      }
+    },
+    taskHistoryLoading: () => taskHistoryLoading(),
+    taskHistoryError: () => taskHistoryError(),
+    refreshTasks(offset = 0, options?: { force?: boolean }): Promise<void> | void {
+      cancelTaskSearchDebounce();
       if (!runtime) return;
+      const seq = ++taskHistoryRequestSeq;
+      const filter = {
+        query: taskSearchQuery().trim(),
+        status: taskStatusFilter(),
+      };
+      if (typeof runtime.agent.history.fetchPage === "function") {
+        taskHistoryLoading.set(true);
+        taskHistoryError.set("");
+        return Promise.resolve(runtime.agent.history.fetchPage(offset, 10, filter, options))
+          .then((page) => {
+            if (!alive || seq !== taskHistoryRequestSeq) return;
+            taskHistoryLoading.set(false);
+            taskHistoryError.set("");
+            applyTaskPage(page, offset);
+          })
+          .catch((error) => {
+            if (!alive || seq !== taskHistoryRequestSeq) return;
+            taskHistoryLoading.set(false);
+            taskHistoryError.set(classifyTaskHistoryError(error));
+          });
+      }
+      taskHistoryLoading.set(false);
+      taskHistoryError.set("");
       try {
-        const currentId = task()?.id;
-        const page = runtime.agent.history.page(offset);
-        const preferredId =
-          currentId && (offset === tasks().offset || page.items.some((item) => item.id === currentId))
-            ? currentId
-            : windowSize().width >= 600
-              ? page.items[0]?.id
-              : undefined;
-        const selectedTask = preferredId ? runtime.agent.history.details(preferredId) : undefined;
-        tasks.set(page);
-        task.set(selectedTask);
+        const page = runtime.agent.history.page(offset, 10, filter);
+        applyTaskPage(page, offset);
       } catch (error) {
+        taskHistoryError.set(classifyTaskHistoryError(error));
         fail(error);
       }
     },

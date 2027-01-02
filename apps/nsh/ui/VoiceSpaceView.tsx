@@ -1,4 +1,4 @@
-import { safeAreaInsets, Scroll, signal, Text, View } from "nsh";
+import { Scroll, signal, Text, View } from "nsh";
 import { t, translateMessage } from "../i18n";
 import type { createAppStore } from "../store";
 import { CascadedVoiceSettings } from "./CascadedVoiceSettings";
@@ -13,8 +13,8 @@ import { voiceProviderLabel, VOICE_PROVIDERS } from "./doubao-voices";
 export function VoiceSpaceView(props: {
   store: ReturnType<typeof createAppStore>;
   rightInset?: () => number;
+  onOpenTranscript?: () => void;
 }) {
-  const insets = safeAreaInsets();
   const rightPadding = () => props.rightInset?.() ?? 0;
   const providerResetSeq = signal(0);
   const choosingProvider = signal(false);
@@ -37,7 +37,11 @@ export function VoiceSpaceView(props: {
   return (
     <View class="flex-1 flex-row min-h-0 bg-card">
       <View style={{ flex: 4.2, minWidth: 0, minHeight: 0 }} class="bg-background">
-        <VoiceStagePane store={props.store} compact={false} />
+        <VoiceStagePane
+          store={props.store}
+          compact={false}
+          onOpenTranscript={props.onOpenTranscript}
+        />
       </View>
       <View
         style={{ flex: 5.8, minWidth: 0, minHeight: 0 }}
@@ -157,14 +161,22 @@ export function VoiceSpaceView(props: {
                       }}
                     />
                   </View>
-                  <SwitchRow
-                    variant="flat"
-                    showDivider={false}
-                    testID="wake-auto-turn-toggle"
-                    label={t("voiceWakeAutoTurn")}
-                    checked={state().wakeAutoTurnEnabled !== false}
-                    onChange={(checked) => props.store.setWakeAutoTurnEnabled(checked)}
-                  />
+                  <View class="gap-1">
+                    <SwitchRow
+                      variant="flat"
+                      showDivider={false}
+                      testID="wake-auto-turn-toggle"
+                      label={t("voiceWakeAutoTurn")}
+                      checked={state().wakeAutoTurnEnabled !== false}
+                      onChange={(checked) => props.store.setWakeAutoTurnEnabled(checked)}
+                    />
+                    <Text
+                      testID="wake-auto-turn-prereq-hint"
+                      class="text-muted-foreground text-xs"
+                    >
+                      {t("wakeAutoTurnPrereqHint")}
+                    </Text>
+                  </View>
                 </View>
               </If>
             </View>

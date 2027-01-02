@@ -1051,7 +1051,7 @@ export function visionPersonTrackerDefinition(
           companion.applyFrame(primaryTarget, rawFrame.capturedAtMs);
         }
 
-        for (const consumer of [...consumers.values()]) {
+        for (const consumer of Array.from(consumers.values())) {
           if (consumer.released) continue;
           const consumerAlpha =
             consumer.smoothingAlpha !== undefined ? consumer.smoothingAlpha : pluginAlpha;

@@ -16,8 +16,6 @@ import {
 } from "../src/index.js";
 import {
   createSelfEventWindow,
-  type BodyStopRequest,
-  type SelfEventWindow,
 } from "@super-looi/contracts";
 
 describe("BodySupervisor and LOOI Protocol Driver (Phase 1)", () => {
@@ -214,7 +212,7 @@ describe("BodySupervisor and LOOI Protocol Driver (Phase 1)", () => {
     await assert.rejects(() => supervisor.setLight(true), /activation/);
     releaseHandshake();
     await connecting;
-    assert.deepEqual(transport.writtenCommands.map(({ characteristic, payload }) => characteristic), [
+    assert.deepEqual(transport.writtenCommands.map(({ characteristic }) => characteristic), [
       "handshakeControl", "handshakeData", "handshakeControl", "drive",
     ]);
   });
@@ -434,7 +432,7 @@ describe("BodySupervisor and LOOI Protocol Driver (Phase 1)", () => {
         written.push({ charKey, hex: hexPayload, withResponse: false });
       },
       readCharacteristic: async () => "6401",
-      monitorCharacteristic: async (charKey, onData) => {
+      monitorCharacteristic: async (_charKey, _onData) => {
         return () => {};
       },
       onDisconnected: (callback) => {

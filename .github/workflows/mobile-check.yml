@@ -7,6 +7,7 @@ on:
       - '.github/workflows/mobile-check.yml'
       - '.github/workflows/mobile-build.yml'
       - '.cargo/**'
+      - '.lintstagedrc.json'
       - '.oxlintrc.json'
       - 'apps/nsh/**'
       - 'integrations/orca-plugin/**'
@@ -240,6 +241,39 @@ jobs:
           pnpm --filter @super-looi/nsh exec node --import tsx scripts/nsh.ts test
           pnpm --filter @super-looi/nsh run test:offline-evals
 
+  rust-lint:
+    name: Rust formatting and Clippy
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      HUSKY: '0'
+      CARGO_INCREMENTAL: '0'
+      CARGO_BUILD_RUSTC_WRAPPER: ''
+      RUSTC_WRAPPER: ''
+      HOST_CC: cc
+      HOST_CXX: c++
+      CC_KNOWN_WRAPPER_CUSTOM: ''
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Cache Cargo registry, git, and target
+        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            apps/nsh/target
+            packages/nsh-node-compat/rust/target
+          key: rust-lint-${{ runner.os }}-${{ hashFiles('apps/nsh/Cargo.lock', 'packages/nsh-node-compat/rust/Cargo.lock') }}
+          restore-keys: |
+            rust-lint-${{ runner.os }}-
+      - name: Ensure rustfmt and clippy components
+        run: rustup component add rustfmt clippy
+      - name: Run rustfmt and Clippy
+        run: node scripts/lint-rust.mjs
+
   check:
     name: Mobile runtime checks
     runs-on: ubuntu-24.04
@@ -249,6 +283,7 @@ jobs:
       - node-tests
       - native-host-tests
       - nsh-cli-checks
+      - rust-lint
     if: always()
     steps:
       - name: Verify all mobile check jobs succeeded
@@ -258,6 +293,7 @@ jobs:
           NODE_TESTS_RESULT: ${{ needs.node-tests.result }}
           NATIVE_HOST_TESTS_RESULT: ${{ needs.native-host-tests.result }}
           NSH_CLI_CHECKS_RESULT: ${{ needs.nsh-cli-checks.result }}
+          RUST_LINT_RESULT: ${{ needs.rust-lint.result }}
         run: |
           set -euo pipefail
           results=(
@@ -265,6 +301,7 @@ jobs:
             "node-tests:${NODE_TESTS_RESULT}"
             "native-host-tests:${NATIVE_HOST_TESTS_RESULT}"
             "nsh-cli-checks:${NSH_CLI_CHECKS_RESULT}"
+            "rust-lint:${RUST_LINT_RESULT}"
           )
           failed=0
           for entry in "${results[@]}"; do

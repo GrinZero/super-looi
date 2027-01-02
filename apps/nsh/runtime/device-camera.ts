@@ -914,7 +914,7 @@ export class VisionBroker {
           faces: normalizeDetectedFaces(rawFacesFrame.faces),
         };
 
-        for (const sub of [...slot.subscribers.values()]) {
+        for (const sub of Array.from(slot.subscribers.values())) {
           if (sub.closed || sub.inFlight) continue;
           if (sub.lastDispatchedAtMs > 0 && now - sub.lastDispatchedAtMs + 2 < sub.minIntervalMs) {
             continue;
@@ -1044,7 +1044,7 @@ export class VisionBroker {
         }));
       };
 
-      for (const sub of [...slot.subscribers.values()]) {
+      for (const sub of Array.from(slot.subscribers.values())) {
         if (sub.closed || sub.inFlight) continue;
         if (sub.lastDispatchedAtMs > 0 && now - sub.lastDispatchedAtMs + 2 < sub.minIntervalMs) {
           continue;

@@ -848,12 +848,12 @@ export async function createVoiceDelegationWorld(options: {
       await new Promise((r) => setTimeout(r, 25));
       while (Date.now() < deadline) {
         if (pendingBgPromises.length > 0) {
-          await raceDeadline(Promise.allSettled([...pendingBgPromises]));
+          await raceDeadline(Promise.allSettled(pendingBgPromises));
         }
         if (Date.now() >= deadline) break;
         await new Promise((r) => setTimeout(r, 30));
         if (pendingProactivePromises.length > 0) {
-          await raceDeadline(Promise.allSettled([...pendingProactivePromises]));
+          await raceDeadline(Promise.allSettled(pendingProactivePromises));
         }
         if (Date.now() >= deadline) break;
         await raceDeadline(announcer.flushPendingCoalesced());
@@ -861,7 +861,7 @@ export async function createVoiceDelegationWorld(options: {
           // One extra micro-settle to capture terminal notice submission.
           await new Promise((r) => setTimeout(r, 30));
           if (pendingProactivePromises.length > 0) {
-            await raceDeadline(Promise.allSettled([...pendingProactivePromises]));
+            await raceDeadline(Promise.allSettled(pendingProactivePromises));
           }
           await raceDeadline(announcer.flushPendingCoalesced());
           break;

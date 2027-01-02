@@ -103,11 +103,9 @@ pub fn install_or_upgrade(
             std::fs::remove_dir_all(&backup).map_err(|e| e.to_string())?;
         }
         let had_old = root.exists();
-        if had_old {
-            if let Err(err) = std::fs::rename(root, &backup) {
-                rollback_moves(&moved);
-                return Err(err.to_string());
-            }
+        if had_old && let Err(err) = std::fs::rename(root, &backup) {
+            rollback_moves(&moved);
+            return Err(err.to_string());
         }
         if let Err(err) = std::fs::rename(&stage, root) {
             if had_old && backup.exists() {

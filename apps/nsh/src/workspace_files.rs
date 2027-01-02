@@ -214,10 +214,7 @@ fn visit(
                         if matches!(
                             e.kind(),
                             io::ErrorKind::NotFound | io::ErrorKind::PermissionDenied
-                        ) =>
-                    {
-                        ()
-                    }
+                        ) => {}
                     Err(e) => return Err(e),
                 },
                 _ => (),

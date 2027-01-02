@@ -33,6 +33,7 @@ export class AgentTaskStore {
           });
     for (const task of tasks) {
       this.assertId(task.id);
+      let recovered = false;
       if (
         [
           "queued",
@@ -46,8 +47,13 @@ export class AgentTaskStore {
         task.error =
           "Runtime restarted before execution completed.";
         delete task.interaction;
+        recovered = true;
       }
-      this.save(task);
+      if (recovered) {
+        this.save(task);
+      } else {
+        this.tasks.set(task.id, task);
+      }
     }
   }
 

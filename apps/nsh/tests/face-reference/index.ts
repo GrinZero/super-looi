@@ -18,7 +18,6 @@ import { drawExtraGlyph } from "./glyphs-extra";
 import { drawPrimaryGlyph } from "./glyphs-primary";
 import { computeAmbientKinematics } from "./shapes";
 import {
-  drawTransitionBrow,
   drawTransitionEye,
   drawTransitionMouth,
 } from "./transition-features";

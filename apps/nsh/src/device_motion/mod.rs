@@ -507,10 +507,10 @@ impl DeviceMotionHost {
                 if st.closed {
                     return Err("[stage=device_motion.read code=ERR_DEVICE_MOTION_CLOSED] IMU session stopped".into());
                 }
-                if st.seq > min_seq {
-                    if let Some(sample) = &st.latest {
-                        return Ok(sample.clone());
-                    }
+                if st.seq > min_seq
+                    && let Some(sample) = &st.latest
+                {
+                    return Ok(sample.clone());
                 }
             }
             let now = tokio::time::Instant::now();
@@ -685,11 +685,10 @@ impl DeviceMotionHost {
                     if st.closed {
                         return Err("[stage=device_motion.read code=ERR_DEVICE_MOTION_CLOSED] IMU session stopped".into());
                     }
-                    if st.seq > min_seq {
-                        if let Some(sample) = &st.latest {
+                    if st.seq > min_seq
+                        && let Some(sample) = &st.latest {
                             return Ok(sample.clone());
                         }
-                    }
                 }
                 let now = tokio::time::Instant::now();
                 if now >= deadline {

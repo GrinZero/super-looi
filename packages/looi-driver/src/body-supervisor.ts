@@ -864,7 +864,7 @@ export class BodySupervisor {
           continue;
         }
         this.stopDriveHeartbeat();
-        await Promise.allSettled([...this.inFlightDriveHeartbeats]);
+        await Promise.allSettled(this.inFlightDriveHeartbeats);
         if (
           connectionEpoch !== this.connectionEpoch ||
           !this.transport.isConnected() ||
@@ -919,7 +919,7 @@ export class BodySupervisor {
       if (hadHeartbeat) {
         this.stopDriveHeartbeat();
       }
-      await Promise.allSettled([...this.inFlightDriveHeartbeats]);
+      await Promise.allSettled(this.inFlightDriveHeartbeats);
       const sinceUnacked = Date.now() - this.lastUnackedWriteAt;
       const quietWaitMs = hadHeartbeat
         ? MOVE_HEARTBEAT_MS * 2

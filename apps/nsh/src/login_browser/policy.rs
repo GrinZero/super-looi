@@ -3,9 +3,11 @@ use url::Url;
 
 #[derive(Clone)]
 pub struct Policy {
+    #[cfg(any(target_os = "ios", target_os = "android", test))]
     redirect: Url,
 }
 
+#[cfg(any(target_os = "ios", target_os = "android", test))]
 #[derive(Debug, PartialEq, Eq)]
 pub enum Navigation {
     Allow,
@@ -65,9 +67,13 @@ impl Policy {
         {
             return Err("miot_invalid_authorization".into());
         }
-        Ok(Self { redirect })
+        Ok(Self {
+            #[cfg(any(target_os = "ios", target_os = "android", test))]
+            redirect,
+        })
     }
 
+    #[cfg(any(target_os = "ios", target_os = "android", test))]
     pub fn navigation(&self, value: &str, main_frame: bool) -> Navigation {
         let Ok(url) = parse(value) else {
             return Navigation::Block;

@@ -42,12 +42,43 @@ const history = Array.from({ length: 7 }, (_, index) => ({ ...initial, id: `hist
 function Fixture() {
   const task = signal(initial);
   const offset = signal(0);
+  const searchQuery = signal("");
+  const statusFilter = signal<
+    "all" | "active" | "succeeded" | "failed" | "cancelled" | "needs_selection" | "unknown"
+  >("all");
   const selected = signal<string | undefined>(initial.id);
-  const firstPage = () => [task(), ...voiceTasks, ...history];
-  const items = () => offset() === 0 ? firstPage() : [legacy];
+  const allItems = () => [task(), ...voiceTasks, ...history, legacy];
+  const filteredItems = () => {
+    const query = searchQuery().trim().toLowerCase();
+    const status = statusFilter();
+    return allItems().filter((item) => {
+      if (status !== "all") {
+        if (status === "active") {
+          if (!["queued", "running", "awaiting_approval", "awaiting_input", "cancelling"].includes(item.state)) {
+            return false;
+          }
+        } else if (item.state !== status) {
+          return false;
+        }
+      }
+      if (query) {
+        const haystack = `${item.id} ${item.prompt} ${item.voiceToolName ?? ""}`.toLowerCase();
+        if (!haystack.includes(query)) return false;
+      }
+      return true;
+    });
+  };
+  const items = () => filteredItems().slice(offset(), offset() + 10);
   const store = {
-    task: () => items().find(item => item.id === selected()),
-    tasks: () => ({ items: items(), offset: offset(), total: 11 }),
+    task: () => allItems().find(item => item.id === selected()),
+    tasks: () => ({ items: items(), offset: offset(), total: filteredItems().length }),
+    taskSearchQuery: () => searchQuery(),
+    setTaskSearchQuery: (next: string) => { searchQuery.set(next); offset.set(0); },
+    taskStatusFilter: () => statusFilter(),
+    setTaskStatusFilter: (
+      next: "all" | "active" | "succeeded" | "failed" | "cancelled" | "needs_selection" | "unknown",
+    ) => { statusFilter.set(next); offset.set(0); },
+    clearTaskFilters: () => { searchQuery.set(""); statusFilter.set("all"); offset.set(0); },
     inspectTask: (id: string) => { selected.set(id); },
     closeTask: () => { selected.set(undefined); },
     refreshTasks: (next: number) => { offset.set(next); selected.set(items()[0]?.id); },
