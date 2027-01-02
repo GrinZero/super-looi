@@ -51,7 +51,7 @@ Super-LOOI 是运行在手机上的个人 AI Agent（智能体）。平时，它
 | --- | --- |
 | JavaScript | Node.js **24.9+**，pnpm **9.15.9**（仓库固定版本） |
 | Rust | **1.97+**，以及目标平台的 Rust 编译目标 |
-| Rust 编译缓存 | Kache **2.4.0**。每台开发机安装一次：在仓库外运行 `cargo install kache --version 2.4.0 --locked`。[跨工作树构建与缓存诊断](docs/kache.md) |
+| Rust 编译加速（可选） | 标准 `cargo` 开箱即用；推荐每台开发机安装一次 [huacnlee/cargo](https://huacnlee.github.io/cargo/)（`curl -fsSL https://huacnlee.github.io/cargo/install.sh \| sh`），自动共享跨 worktree 依赖与自动 GC。[跨工作树构建与缓存指南](docs/huacnlee-cargo.md) |
 | iOS | macOS、Xcode、已连接的 iPhone，以及开发签名和 provisioning profile（描述文件） |
 | Android | Android SDK / NDK、JDK，以及开启 USB 调试的 Android 手机 |
 | Linux 环境构建 | macOS 上安装 Go 1.24+、`meson`、`ninja`、`llvm`、`lld`、`libarchive`；详见 [Linux Shell 构建说明](docs/nsh-linux-shell.md#构建) |
