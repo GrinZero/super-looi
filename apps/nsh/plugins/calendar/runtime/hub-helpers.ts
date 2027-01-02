@@ -54,7 +54,7 @@ export function buildStoredSource(
       else secrets?.delete(secretKey(id, "google_client_secret"));
     }
     return {
-      ...(existing ?? {}),
+      ...existing,
       id,
       provider: "google",
       label: input.label?.trim() || "Google Calendar",
@@ -75,7 +75,7 @@ export function buildStoredSource(
       else secrets?.delete(secretKey(id, "feishu_app_secret"));
     }
     return {
-      ...(existing ?? {}),
+      ...existing,
       id,
       provider: "feishu",
       label: input.label?.trim() || "飞书日历",
@@ -93,7 +93,7 @@ export function buildStoredSource(
         existing.caldavUsername !== input.username.trim());
     if (input.password?.trim()) secrets?.set(secretKey(id, "caldav_password"), input.password.trim());
     return {
-      ...(existing ?? {}),
+      ...existing,
       id,
       provider: "caldav",
       label: input.label?.trim() || `${input.preset === "custom" ? "CalDAV" : input.preset} 日历`,
@@ -106,7 +106,7 @@ export function buildStoredSource(
   }
   const urlChanged = existing && existing.icsUrl !== input.url.trim();
   return {
-    ...(existing ?? {}),
+    ...existing,
     id,
     provider: "ics",
     label: input.label?.trim() || "ICS 订阅",

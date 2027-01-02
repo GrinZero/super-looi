@@ -54,7 +54,6 @@ struct EmittedEvent {
 
 pub(crate) struct WorkerHandle {
     pub(crate) control_tx: mpsc::UnboundedSender<WorkerControl>,
-    pub(crate) interrupt: Arc<AtomicBool>,
     pub(crate) alive: Arc<AtomicBool>,
     thread: Mutex<Option<std::thread::JoinHandle<()>>>,
 }
@@ -105,7 +104,6 @@ pub(crate) fn spawn_worker(
     Ok((
         WorkerHandle {
             control_tx,
-            interrupt,
             alive,
             thread: Mutex::new(Some(join)),
         },
@@ -157,8 +155,8 @@ async fn run_worker_async(
         .await
         .map_err(|e| format!("runtime_host.ctx: {e}"))?;
 
-    let pending_rpcs: Arc<Mutex<HashMap<u64, oneshot::Sender<Result<String, String>>>>> =
-        Arc::new(Mutex::new(HashMap::new()));
+    type PendingRpcMap = Arc<Mutex<HashMap<u64, oneshot::Sender<Result<String, String>>>>>;
+    let pending_rpcs: PendingRpcMap = Arc::new(Mutex::new(HashMap::new()));
     let pending_ui_reqs: Arc<Mutex<HashMap<String, oneshot::Sender<String>>>> =
         Arc::new(Mutex::new(HashMap::new()));
     let next_rpc_id = Arc::new(AtomicU64::new(1));
@@ -364,8 +362,8 @@ async fn run_worker_async(
     // Evaluate the worker bundle module without holding the runtime lock across top-level awaits,
     // so per-VM timers and async native operations work even during boot.
     let (boot_tx, mut boot_rx) = oneshot::channel::<Result<(), String>>();
-    let boot_tx_slot: Arc<Mutex<Option<oneshot::Sender<Result<(), String>>>>> =
-        Arc::new(Mutex::new(Some(boot_tx)));
+    type BootTxSlot = Arc<Mutex<Option<oneshot::Sender<Result<(), String>>>>>;
+    let boot_tx_slot: BootTxSlot = Arc::new(Mutex::new(Some(boot_tx)));
     let boot_tx_cb = boot_tx_slot.clone();
 
     let eval_start_res: Result<(), String> = context
@@ -495,11 +493,10 @@ async fn run_worker_async(
                                 None
                             })
                             .await;
-                        if let Some(err) = dispatch_err {
-                            if let Some(tx) = pending_rpcs.lock().unwrap().remove(&id) {
+                        if let Some(err) = dispatch_err
+                            && let Some(tx) = pending_rpcs.lock().unwrap().remove(&id) {
                                 let _ = tx.send(Err(err));
                             }
-                        }
                     }
                     WorkerControl::UiReply {
                         request_id,
@@ -605,11 +602,11 @@ fn push_coalesced(
     coalesce_key: Option<String>,
 ) {
     if let Some(key) = coalesce_key {
-        if let Some(&idx) = keyed_index.get(&key) {
-            if let Some(slot) = buffer.get_mut(idx) {
-                *slot = payload;
-                return;
-            }
+        if let Some(&idx) = keyed_index.get(&key)
+            && let Some(slot) = buffer.get_mut(idx)
+        {
+            *slot = payload;
+            return;
         }
         let idx = buffer.len();
         buffer.push(payload);

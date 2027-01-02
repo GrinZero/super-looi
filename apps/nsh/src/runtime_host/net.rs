@@ -410,10 +410,10 @@ fn install_http(ctx: &Ctx<'_>) -> rquickjs::Result<Arc<Mutex<HashMap<String, Htt
                                 &client
                             };
                             let mut builder = active_client.request(method, url);
-                            if let Some(timeout_ms) = v["timeoutMs"].as_u64() {
-                                if timeout_ms > 0 {
-                                    builder = builder.timeout(Duration::from_millis(timeout_ms));
-                                }
+                            if let Some(timeout_ms) = v["timeoutMs"].as_u64()
+                                && timeout_ms > 0
+                            {
+                                builder = builder.timeout(Duration::from_millis(timeout_ms));
                             }
                             if let Some(headers) = v["headers"].as_array() {
                                 for pair in headers {
@@ -472,10 +472,10 @@ fn install_http(ctx: &Ctx<'_>) -> rquickjs::Result<Arc<Mutex<HashMap<String, Htt
                             }))
                         }
                         .await;
-                        if outcome.is_err() {
-                            if let Some(id) = tracked_id {
-                                requests.lock().unwrap().remove(&id);
-                            }
+                        if outcome.is_err()
+                            && let Some(id) = tracked_id
+                        {
+                            requests.lock().unwrap().remove(&id);
                         }
                         json_result(outcome)
                     }

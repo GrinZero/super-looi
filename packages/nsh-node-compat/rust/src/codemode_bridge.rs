@@ -49,17 +49,17 @@ impl Drop for Job {
 }
 type Jobs = Arc<Mutex<HashMap<String, Job>>>;
 fn stop_job(jobs: &Jobs, id: &str) {
-    if let Ok(jobs) = jobs.lock() {
-        if let Some(job) = jobs.get(id) {
-            job.cancelled.store(true, Ordering::Relaxed);
-            if !job.closing.swap(true, Ordering::AcqRel) {
-                let (reply, _) = oneshot::channel();
-                let _ = job.sender.try_send(Command {
-                    request: json!({"action":"stop"}),
-                    reply,
-                    _lease: None,
-                });
-            }
+    if let Ok(jobs) = jobs.lock()
+        && let Some(job) = jobs.get(id)
+    {
+        job.cancelled.store(true, Ordering::Relaxed);
+        if !job.closing.swap(true, Ordering::AcqRel) {
+            let (reply, _) = oneshot::channel();
+            let _ = job.sender.try_send(Command {
+                request: json!({"action":"stop"}),
+                reply,
+                _lease: None,
+            });
         }
     }
 }
@@ -203,11 +203,22 @@ impl Manager {
                 job.cancelled.store(true, Ordering::Relaxed);
                 None
             } else {
-                job.pending
-                    .fetch_update(Ordering::AcqRel, Ordering::Acquire, |used| {
-                        used.checked_add(bytes).filter(|n| *n <= MAX_PENDING_BYTES)
-                    })
-                    .map_err(|_| "ENOBUFS: codemode pending input limit")?;
+                let mut used = job.pending.load(Ordering::Acquire);
+                loop {
+                    let next = used
+                        .checked_add(bytes)
+                        .filter(|n| *n <= MAX_PENDING_BYTES)
+                        .ok_or("ENOBUFS: codemode pending input limit")?;
+                    match job.pending.compare_exchange_weak(
+                        used,
+                        next,
+                        Ordering::AcqRel,
+                        Ordering::Acquire,
+                    ) {
+                        Ok(_) => break,
+                        Err(actual) => used = actual,
+                    }
+                }
                 Some(Lease {
                     counter: job.pending.clone(),
                     bytes,

@@ -148,6 +148,6 @@ test("state read failures retain the actual error alongside the matched entity",
   assert.equal(result.devices[0].entity_id, "light.living_desk");
   assert.equal(result.devices[0].snapshot, null);
   assert.equal(result.devices[0].read_error?.code, "home_state_read_failed");
-  assert.equal((result.devices[0].read_error?.cause as Record<string, unknown>).code, "ERR_HA_STATE_REJECTED");
+  assert.equal((result.devices[0].read_error?.cause as Record<string, unknown> | undefined)?.code, "ERR_HA_STATE_REJECTED");
   assert.match(JSON.stringify(result.devices[0].read_error), /HA state read rejected/);
 });

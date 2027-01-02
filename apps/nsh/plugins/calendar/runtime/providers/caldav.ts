@@ -108,7 +108,7 @@ async function davRequest(
       authorization: auth,
       ...(options.depth ? { Depth: options.depth } : {}),
       ...(options.contentType ? { "content-type": options.contentType } : {}),
-      ...(options.extraHeaders ?? {}),
+      ...options.extraHeaders,
     },
     ...(options.body !== undefined ? { body: options.body } : {}),
   });
@@ -416,14 +416,10 @@ export const caldavCalendarProvider: CalendarProvider = {
         });
         return;
       }
-      await davRequest(stage, source, pctx, "DELETE", targetUrl, {
-        ...(ifMatch ? { extraHeaders: { "If-Match": ifMatch } } : {}),
-      });
+      await davRequest(stage, source, pctx, "DELETE", targetUrl, (ifMatch ? { extraHeaders: { "If-Match": ifMatch } } : {}));
       return;
     }
     const ifMatch = buildIfMatchHeader(event.etag);
-    await davRequest(stage, source, pctx, "DELETE", targetUrl, {
-      ...(ifMatch ? { extraHeaders: { "If-Match": ifMatch } } : {}),
-    });
+    await davRequest(stage, source, pctx, "DELETE", targetUrl, (ifMatch ? { extraHeaders: { "If-Match": ifMatch } } : {}));
   },
 };

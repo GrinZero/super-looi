@@ -12,7 +12,6 @@ import type {
   PluginSpeakOptions,
 } from "../runtime/plugins/contracts.js";
 import { LanRoomBroker, createLanRoomCapability } from "../runtime/lan-room.js";
-import { PluginKernelError } from "../runtime/plugins/errors.js";
 import { PluginHost } from "../runtime/plugins/host.js";
 import type { Vault } from "../runtime/vault.js";
 import type {
@@ -123,7 +122,7 @@ class MockLanRoomPort implements NativeLanRoomPort {
   setForeground(): void {}
 
   stopAll(): void {
-    for (const id of [...this.rooms.keys()]) this.closeRoom(id);
+    for (const id of Array.from(this.rooms.keys())) this.closeRoom(id);
   }
 
   async sendHttp(input: {

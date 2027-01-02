@@ -9,7 +9,7 @@ import {
   synthesizeMossTtsStream,
 } from "../runtime/voice/moss-tts.js";
 import { synthesizeMissingWakeAckClips } from "../runtime/voice/wake-ack/synthesizer.js";
-import type { VoiceAudioPort, VoiceSocket, VoiceState } from "../runtime/voice/types.js";
+import type { VoiceAudioPort, VoiceSocket } from "../runtime/voice/types.js";
 
 function makeStereo48kTone(durationMs: number, amplitude = 6000): Uint8Array {
   const frames = Math.round((48_000 * durationMs) / 1000);

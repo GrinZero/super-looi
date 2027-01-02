@@ -61,7 +61,7 @@ export interface TaskModelUsageSummary {
 
 const SECRET_PATTERNS: readonly [RegExp, string][] = [
   [/Bearer\s+[A-Za-z0-9._\-/+=]+/gi, "Bearer [redacted]"],
-  [/\b(?:sk|pk|rk|key|token)-[A-Za-z0-9._\-]{8,}\b/gi, "[redacted]"],
+  [/\b(?:sk|pk|rk|key|token)-[A-Za-z0-9._-]{8,}\b/gi, "[redacted]"],
   [/([?&](?:api_key|apikey|token|access_token|secret|key)=)[^&\s]+/gi, "$1[redacted]"],
   [/("(?:apiKey|api_key|access|refresh|secret|token)"\s*:\s*")[^"]+(")/gi, "$1[redacted]$2"],
 ];

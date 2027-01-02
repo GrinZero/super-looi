@@ -93,11 +93,11 @@ export class ProactiveCoalescer {
   }
 
   async flushAll(): Promise<void> {
-    for (const key of [...this.groups.keys()]) {
+    for (const key of Array.from(this.groups.keys())) {
       this.triggerFlush(key);
     }
     if (this.inFlight.size > 0) {
-      await Promise.all([...this.inFlight]);
+      await Promise.all(this.inFlight);
     }
   }
 

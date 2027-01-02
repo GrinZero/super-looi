@@ -61,7 +61,7 @@ async function mapWithConcurrency<TInput, TOutput>(
   concurrency: number,
   worker: (item: TInput) => Promise<TOutput>,
 ): Promise<TOutput[]> {
-  const results = new Array<TOutput>(items.length);
+  const results = Array.from<TOutput>({ length: items.length });
   let cursor = 0;
   const runners = Array.from({ length: Math.min(concurrency, items.length) }, async () => {
     while (cursor < items.length) {

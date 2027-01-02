@@ -52,8 +52,8 @@ export function GlobalInteractionModal(props: {
   };
 
   effect(() => {
-    props.store.interaction()?.taskId;
-    props.store.interaction()?.id;
+    void props.store.interaction()?.taskId;
+    void props.store.interaction()?.id;
     questionAnswers.set({});
     questionSelected.set({});
     questionCustomOpen.set({});

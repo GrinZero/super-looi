@@ -29,7 +29,7 @@ export function ToolRegistryView(props: {
     // Re-snapshot tool inventory whenever runtime readiness, plugins, or voice state changes.
     props.store.ready();
     props.store.plugins();
-    props.store.voiceState().phase;
+    void props.store.voiceState().phase;
     inventory.set(props.store.agentToolInventory());
   });
 

@@ -222,8 +222,20 @@ export function createRemoteRuntimeBridge(
   const inFlightTaskDetails = new Set<string>();
   const taskPageCacheKey = (offset: number, limit: number, query: string, status: string) =>
     `${offset}\u0000${limit}\u0000${query}\u0000${status}`;
+  const normalizeTaskPageRequest = (
+    offset = 0,
+    limit = 10,
+    filter?: { query?: string; status?: string },
+  ) => {
+    const query = typeof filter?.query === "string" ? filter.query.trim() : "";
+    const rawStatus = typeof filter?.status === "string" ? filter.status.trim() : "";
+    const status = rawStatus && rawStatus !== "all" ? rawStatus : "all";
+    const key = taskPageCacheKey(offset, limit, query, status);
+    return { offset, limit, query, status, key };
+  };
   let cachedTaskPageKey = taskPageCacheKey(0, 10, "", "all");
   let inFlightTaskPageKey: string | undefined;
+  let inFlightTaskPagePromise: Promise<any> | undefined;
   let taskPageSeq = 0;
   const listeners = {
     updates: new Set<(snap: any) => void>(),
@@ -477,7 +489,7 @@ export function createRemoteRuntimeBridge(
       memoryDreamSettings: () => state.memoryDream,
       setMemoryDreamEnabled: (enabled: boolean, action: any) => {
         const prev = state.memoryDream;
-        state.memoryDream = { ...(state.memoryDream ?? {}), enabled };
+        state.memoryDream = { ...state.memoryDream, enabled };
         return client.call("agent.setMemoryDreamEnabled", { enabled, action }).then(
           (snap) => {
             if (snap) state.memoryDream = snap;
@@ -518,27 +530,71 @@ export function createRemoteRuntimeBridge(
       },
       history: {
         page: (offset = 0, limit = 10, filter?: { query?: string; status?: string }) => {
-          const query = typeof filter?.query === "string" ? filter.query.trim() : "";
-          const rawStatus = typeof filter?.status === "string" ? filter.status.trim() : "";
-          const status = rawStatus && rawStatus !== "all" ? rawStatus : "all";
-          const key = taskPageCacheKey(offset, limit, query, status);
+          const { query, status, key } = normalizeTaskPageRequest(offset, limit, filter);
           if (key !== cachedTaskPageKey && key !== inFlightTaskPageKey) {
             inFlightTaskPageKey = key;
             const seq = ++taskPageSeq;
-            void client
+            const pending = client
               .call("agent.historyPage", { offset, limit, query, status })
               .then((page) => {
-                if (seq !== taskPageSeq) return;
+                const resolved = page ?? { items: [], total: 0, offset, hasMore: false };
+                if (seq !== taskPageSeq) return resolved;
                 cachedTaskPageKey = key;
                 inFlightTaskPageKey = undefined;
-                state.taskPage = page;
+                inFlightTaskPagePromise = undefined;
+                state.taskPage = resolved;
                 for (const cb of listeners.history) cb(true);
+                return resolved;
               })
               .catch(() => {
-                if (seq === taskPageSeq) inFlightTaskPageKey = undefined;
+                if (seq === taskPageSeq) {
+                  inFlightTaskPageKey = undefined;
+                  inFlightTaskPagePromise = undefined;
+                }
+                return state.taskPage ?? { items: [], total: 0, offset, hasMore: false };
               });
+            inFlightTaskPagePromise = pending;
+            void pending;
           }
           return state.taskPage ?? { items: [], total: 0, offset, hasMore: false };
+        },
+        fetchPage: (
+          offset = 0,
+          limit = 10,
+          filter?: { query?: string; status?: string },
+          options?: { force?: boolean },
+        ) => {
+          const { query, status, key } = normalizeTaskPageRequest(offset, limit, filter);
+          const force = Boolean(options?.force);
+          if (!force && key === cachedTaskPageKey && state.taskPage) {
+            return Promise.resolve(state.taskPage);
+          }
+          if (!force && key === inFlightTaskPageKey && inFlightTaskPagePromise) {
+            return inFlightTaskPagePromise;
+          }
+          inFlightTaskPageKey = key;
+          const seq = ++taskPageSeq;
+          const pending = client
+            .call("agent.historyPage", { offset, limit, query, status })
+            .then((page) => {
+              const resolved = page ?? { items: [], total: 0, offset, hasMore: false };
+              if (seq === taskPageSeq) {
+                cachedTaskPageKey = key;
+                inFlightTaskPageKey = undefined;
+                inFlightTaskPagePromise = undefined;
+                state.taskPage = resolved;
+              }
+              return resolved;
+            })
+            .catch((error) => {
+              if (seq === taskPageSeq) {
+                inFlightTaskPageKey = undefined;
+                inFlightTaskPagePromise = undefined;
+              }
+              throw error;
+            });
+          inFlightTaskPagePromise = pending;
+          return pending;
         },
         details: (id: string) => {
           const cached = state.taskDetails.get(id);

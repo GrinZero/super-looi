@@ -351,9 +351,6 @@ impl KeywordSpotter {
         Err("Local wake requires iOS or Android".into())
     }
     pub fn reset(&mut self) {}
-    pub fn accept_pcm16(&mut self, _: &[u8]) -> Option<String> {
-        None
-    }
     pub fn accept_pcm16_with_timing(&mut self, _: &[u8]) -> Option<KwsDetection> {
         None
     }

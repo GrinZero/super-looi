@@ -1,12 +1,10 @@
 import type { CanvasRenderingContext2D } from "nsh";
 import type { EyeSpec, MouthSpec } from "../../ui/face-recipes";
-import { clamp, type TintPalette, type TokenResolver } from "../../ui/face/palette";
+import { clamp, type TintPalette } from "../../ui/face/palette";
 import {
-  drawOutlineHeart,
   drawSoftEyeBloom,
   drawSpiralEye,
   fillCircle,
-  fillDiamond,
   fillFourPointStar,
   fillHeart,
 } from "./shapes";

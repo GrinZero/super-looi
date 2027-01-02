@@ -1,6 +1,6 @@
 import type { CanvasRenderingContext2D } from "nsh";
 import type { EyeSpec, MouthSpec } from "../../ui/face-recipes";
-import { clamp, lerp, type TintPalette, type TokenResolver } from "../../ui/face/palette";
+import { clamp, lerp, type TintPalette } from "../../ui/face/palette";
 import { easeOutBack } from "./shapes";
 import { drawBrow, drawEye, drawMouth } from "./static-features";
 

@@ -68,7 +68,6 @@ export function RealtimeVoiceSettings(props: {
   const state = () => props.store.voiceState();
   const isPreviewing = () => state().purpose === "preview";
   const active = () => ["connecting", "listening", "speaking"].includes(state().phase);
-  const connected = () => ["listening", "speaking"].includes(state().phase);
   const inConversation = () => active() && !isPreviewing();
 
   const keyDrawerOpen = () => {

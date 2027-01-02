@@ -75,7 +75,7 @@ function dependencyHintText(
 
 function compactDependencyStatus(
   dep: PluginDependencyStatus,
-  locale: "zh-CN" | "en-US",
+  _locale: "zh-CN" | "en-US",
 ): string {
   if (dep.satisfied) return t("pluginDependencyReady");
   if (dep.reason?.startsWith("version_mismatch")) {

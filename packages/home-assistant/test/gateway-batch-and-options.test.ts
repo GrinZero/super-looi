@@ -269,7 +269,7 @@ describe("M1-B: Batched getStates, Concurrent Discovery, Read Errors & ExecuteCo
     assert.equal(all[0].read_error?.code, "miot_property_read_failed");
     assert.equal(all[0].read_error?.stage, "read");
     assert.ok(Array.isArray(all[0].read_error?.miot_read_errors));
-    assert.equal((all[0].read_error?.miot_read_errors as Array<{ piid: number }>)[0].piid, 2);
+    assert.equal((all[0].read_error?.miot_read_errors as Array<{ piid: number }> | undefined)?.[0]?.piid, 2);
 
     const subset = await gateway.getStates([entities[0].entity_id]);
     assert.equal(subset.length, 1);

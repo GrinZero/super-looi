@@ -1,4 +1,4 @@
-import { t, translateMessage, formatDate } from "../i18n";
+import { t, translateMessage } from "../i18n";
 import { effect, signal, Text, View, windowSize } from "nsh";
 import { Select } from "nsh/base";
 import type { HomeConfiguration } from "../generated/looi-runtime.js";

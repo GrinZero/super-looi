@@ -473,7 +473,7 @@ export class RobotFaceController {
   /** Release pending animation work and dynamic expression registrations when unmounting. */
   public dispose(): void {
     this.clearBlinkTimers();
-    for (const unregister of [...this.dynamicDisposers.values()]) {
+    for (const unregister of Array.from(this.dynamicDisposers.values())) {
       unregister();
     }
     this.dynamicDisposers.clear();

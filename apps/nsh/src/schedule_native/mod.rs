@@ -780,7 +780,7 @@ mod tests {
         assert_eq!(status.mode, "exact");
         assert!(!status.degraded);
         assert!(status.can_open_settings);
-        assert_eq!(host.open_exact_alarm_settings().unwrap(), true);
+        assert!(host.open_exact_alarm_settings().unwrap());
         assert_eq!(
             host.sim()
                 .unwrap()
@@ -791,7 +791,7 @@ mod tests {
         );
 
         let ios_host = host_with_os(Os::Ios);
-        assert_eq!(ios_host.open_exact_alarm_settings().unwrap(), false);
+        assert!(!ios_host.open_exact_alarm_settings().unwrap());
         assert!(!ios_host.exact_alarm_status().can_open_settings);
     }
 
@@ -846,8 +846,8 @@ mod tests {
             .unwrap();
         assert_eq!(res2.synced_count, 1);
         assert_eq!(res2.cancelled_count, 31);
-        assert_eq!(host.cancel_alarm("rule-2".into()).unwrap(), true);
-        assert_eq!(host.cancel_alarm("rule-2".into()).unwrap(), false);
+        assert!(host.cancel_alarm("rule-2".into()).unwrap());
+        assert!(!host.cancel_alarm("rule-2".into()).unwrap());
     }
 
     #[test]

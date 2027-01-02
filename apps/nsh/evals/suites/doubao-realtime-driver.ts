@@ -331,7 +331,7 @@ export class DoubaoRealtimeEvalClient {
   private async tryFinalizeTurn(turn: ActiveTurnState): Promise<void> {
     if (turn.settled) return;
     if (turn.pendingToolPromises.length > 0) {
-      await Promise.allSettled([...turn.pendingToolPromises]);
+      await Promise.allSettled(turn.pendingToolPromises);
     }
     if (turn.settled) return;
     turn.settled = true;

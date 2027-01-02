@@ -13,8 +13,10 @@ fn slow_consumers_have_bounded_capture_and_monotonic_timestamps() {
 }
 #[test]
 fn mute_discards_packets_and_clear_invalidates_completions() {
-    let mut audio = AudioBuffers::default();
-    audio.muted = true;
+    let mut audio = AudioBuffers {
+        muted: true,
+        ..Default::default()
+    };
     audio.captured(&[0; 640]);
     assert!(audio.capture.is_empty());
     assert_eq!(audio.captured_samples, 320);
@@ -28,8 +30,10 @@ fn mute_discards_packets_and_clear_invalidates_completions() {
 
 #[test]
 fn interrupted_sessions_cannot_repopulate_capture() {
-    let mut audio = AudioBuffers::default();
-    audio.error = "interrupted".into();
+    let mut audio = AudioBuffers {
+        error: "interrupted".into(),
+        ..Default::default()
+    };
     audio.captured(&[1; 640]);
     assert!(audio.capture.is_empty());
     assert!(audio.partial.is_empty());
@@ -442,8 +446,10 @@ fn pcm_is_zero(bytes: &[u8]) -> bool {
 
 #[test]
 fn realtime_echo_gate_zeros_playback_and_hangover_on_paced_schedule_and_rewind_ring() {
-    let mut buf = AudioBuffers::default();
-    buf.pending_samples = 4800; // active playback
+    let mut buf = AudioBuffers {
+        pending_samples: 4800, // active playback
+        ..Default::default()
+    };
     buf.note_playback_enqueued(false, false);
     for _ in 0..8 {
         buf.echo_ref.record_render_10ms_rms(0.25);
@@ -484,11 +490,13 @@ fn realtime_echo_gate_zeros_playback_and_hangover_on_paced_schedule_and_rewind_r
 
 #[test]
 fn cue_speech_and_system_tts_protect_capture_and_standby_rewind_ring() {
-    let mut buf = AudioBuffers::default();
     // 1) RealtimeCapture with cue_has_speech ("在呢"): queued_playback_ms would be 0, gate MUST suppress.
-    buf.pending_samples = 4800;
-    buf.cue_pending_samples = 4800;
-    buf.cue_has_speech = true;
+    let mut buf = AudioBuffers {
+        pending_samples: 4800,
+        cue_pending_samples: 4800,
+        cue_has_speech: true,
+        ..Default::default()
+    };
     buf.note_playback_enqueued(true, true);
     let wake_ack_echo = pcm_square_frame(1_200);
     for _ in 0..6 {
@@ -566,13 +574,20 @@ fn interleaved_capture_and_drain_preserves_full_onset_for_playback_and_10ms_wake
     assert!(buf.fastpath_queue.iter().all(|(p, _)| !pcm_is_zero(p)));
     let (_, ring) = buf.wake_ring.read_mono_16k_range(0, 10 * 320);
     assert_eq!(ring.len(), 10 * 320);
-    assert!(ring.chunks_exact(320).all(|c| c.iter().any(|&s| s != 0)));
+    assert!(
+        ring.as_chunks::<320>()
+            .0
+            .iter()
+            .all(|c| c.iter().any(|&s| s != 0))
+    );
 
     // 2) Wake-ack (cue_has_speech) fed in 24 x 10 ms device chunks with immediate drains.
-    let mut buf2 = AudioBuffers::default();
-    buf2.pending_samples = 48_000;
-    buf2.cue_pending_samples = 48_000;
-    buf2.cue_has_speech = true;
+    let mut buf2 = AudioBuffers {
+        pending_samples: 48_000,
+        cue_pending_samples: 48_000,
+        cue_has_speech: true,
+        ..Default::default()
+    };
     buf2.note_playback_enqueued(true, true);
     let user_10ms = pcm_square_frame(6_500)[..320].to_vec();
     let mut drained2 = Vec::new();
@@ -587,7 +602,13 @@ fn interleaved_capture_and_drain_preserves_full_onset_for_playback_and_10ms_wake
     }
     let (_, ring2) = buf2.wake_ring.read_mono_16k_range(0, 24 * 160);
     assert_eq!(ring2.len(), 24 * 160);
-    assert!(ring2.chunks_exact(160).all(|c| c.iter().any(|&s| s != 0)));
+    assert!(
+        ring2
+            .as_chunks::<160>()
+            .0
+            .iter()
+            .all(|c| c.iter().any(|&s| s != 0))
+    );
 }
 
 #[test]
@@ -658,8 +679,10 @@ fn kws_standby_without_eval_protects_rewind_ring_and_webrtc_for_all_sources_and_
 
 #[test]
 fn mute_clears_pending_candidate_and_prevents_history_leak_into_silence() {
-    let mut buf = AudioBuffers::default();
-    buf.pending_samples = 48_000;
+    let mut buf = AudioBuffers {
+        pending_samples: 48_000,
+        ..Default::default()
+    };
     buf.note_playback_enqueued(false, false);
     let cand = pcm_square_frame(3_200);
     // Feed 7 frames (< 8 required = 160 ms)
@@ -708,8 +731,10 @@ fn real_sonora_aec3_room_double_talk_passes_barge_in_across_all_delays() {
     };
 
     for delay_ms in [40usize, 60, 100, 180] {
-        let mut buf = AudioBuffers::default();
-        buf.pending_samples = 24_000 * 20;
+        let mut buf = AudioBuffers {
+            pending_samples: 24_000 * 20,
+            ..Default::default()
+        };
         buf.note_playback_enqueued(false, false);
         let engine = aec::AecEngine::with_echo_ref(buf.echo_ref.clone());
         let mut clean = Vec::with_capacity(160);
@@ -795,7 +820,9 @@ fn pure_far_end_delay_step_60_to_61_and_62_ms_never_triggers_barge_in() {
         pos = pos.saturating_add(size + (size & 1));
     }
     let samples_24k: Vec<f32> = pcm_bytes
-        .chunks_exact(2)
+        .as_chunks::<2>()
+        .0
+        .iter()
         .map(|p| f32::from(i16::from_le_bytes([p[0], p[1]])))
         .collect();
     assert!(samples_24k.len() >= 14 * 24_000, "reference wav too short");
@@ -811,8 +838,10 @@ fn pure_far_end_delay_step_60_to_61_and_62_ms_never_triggers_barge_in() {
     for step_at_frame in [300usize, 600, 900, 1100] {
         let total_frames = step_at_frame + 300;
         for step_delay_ms in [61usize, 62] {
-            let mut buf = AudioBuffers::default();
-            buf.pending_samples = 24_000 * 20;
+            let mut buf = AudioBuffers {
+                pending_samples: 24_000 * 20,
+                ..Default::default()
+            };
             buf.note_playback_enqueued(false, false);
             let engine = aec::AecEngine::with_echo_ref(buf.echo_ref.clone());
             let mut clean = Vec::with_capacity(160);
@@ -889,7 +918,9 @@ fn independent_short_speech_barge_in_succeeds_during_real_far_end_voice() {
         pos = pos.saturating_add(size + (size & 1));
     }
     let samples_24k: Vec<f32> = pcm_bytes
-        .chunks_exact(2)
+        .as_chunks::<2>()
+        .0
+        .iter()
         .map(|p| f32::from(i16::from_le_bytes([p[0], p[1]])))
         .collect();
     assert!(samples_24k.len() >= 14 * 24_000, "reference wav too short");
@@ -906,7 +937,9 @@ fn independent_short_speech_barge_in_succeeds_during_real_far_end_voice() {
         .join("tests/fixtures/voice-recall-16k.pcm");
     let recall_raw = std::fs::read(&recall_path).expect("voice-recall-16k.pcm fixture missing");
     let near_samples: Vec<f32> = recall_raw
-        .chunks_exact(2)
+        .as_chunks::<2>()
+        .0
+        .iter()
         .take(12_000)
         .map(|p| f32::from(i16::from_le_bytes([p[0], p[1]])) * 0.8)
         .collect();
@@ -914,8 +947,10 @@ fn independent_short_speech_barge_in_succeeds_during_real_far_end_voice() {
 
     for onset_frame in [600usize, 950, 1050, 1100] {
         let total_frames = onset_frame + 180;
-        let mut buf = AudioBuffers::default();
-        buf.pending_samples = 24_000 * 20;
+        let mut buf = AudioBuffers {
+            pending_samples: 24_000 * 20,
+            ..Default::default()
+        };
         buf.note_playback_enqueued(false, false);
         let engine = aec::AecEngine::with_echo_ref(buf.echo_ref.clone());
         let mut clean = Vec::with_capacity(160);
@@ -988,10 +1023,12 @@ fn cue_speech_followed_by_long_regular_playback_releases_recall_speech_in_buffer
         .join("tests/fixtures/voice-recall-16k.pcm");
     let raw = std::fs::read(&recall_path).expect("voice-recall-16k.pcm fixture missing");
     let scaled_frames: Vec<Vec<u8>> = raw
-        .chunks_exact(640)
+        .as_chunks::<640>()
+        .0
+        .iter()
         .map(|pkt| {
             let mut out = Vec::with_capacity(640);
-            for pair in pkt.chunks_exact(2) {
+            for pair in pkt.as_chunks::<2>().0 {
                 let s = (f32::from(i16::from_le_bytes([pair[0], pair[1]])) * 0.40)
                     .round()
                     .clamp(-32768.0, 32767.0) as i16;

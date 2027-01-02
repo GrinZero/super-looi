@@ -472,15 +472,15 @@ impl KwsWorker {
                         seen_epoch = epoch;
                         stream_aligned = false;
                     }
-                    if !stream_aligned {
-                        if let Some((_, first_chunk_start_16k)) = local_chunks.first() {
-                            let start_16k = *first_chunk_start_16k;
-                            if let Ok(mut state) = shared.lock() {
-                                state.kws_stream_start_16k = start_16k;
-                                state.wake_ring.set_kws_stream_start(start_16k);
-                            }
-                            stream_aligned = true;
+                    if !stream_aligned
+                        && let Some((_, first_chunk_start_16k)) = local_chunks.first()
+                    {
+                        let start_16k = *first_chunk_start_16k;
+                        if let Ok(mut state) = shared.lock() {
+                            state.kws_stream_start_16k = start_16k;
+                            state.wake_ring.set_kws_stream_start(start_16k);
                         }
+                        stream_aligned = true;
                     }
                     for (chunk, _chunk_start_16k) in &local_chunks {
                         if let Some(hit) = spotter.accept_pcm16_with_timing(chunk) {
@@ -585,21 +585,19 @@ impl KwsWorker {
                                         state.detected_wake_doa = Some(snap);
                                         state.detected_wake_doa_seq = Some(wake_seq);
                                     }
-                                })) {
-                                    if let Ok(mut state) = shared.lock()
-                                        && state.wake_seq == wake_seq
-                                    {
-                                        state.detected_wake_doa = Some(WakeDoaSnapshot {
-                                            status: "degraded".into(),
-                                            mic_geometry_source: geo_source,
-                                            degrade_code: "ERR_DOA_WORKER_SPAWN".into(),
-                                            degrade_reason: format!(
-                                                "Failed to spawn DoA worker thread: {err}"
-                                            ),
-                                            ..Default::default()
-                                        });
-                                        state.detected_wake_doa_seq = Some(wake_seq);
-                                    }
+                                })) && let Ok(mut state) = shared.lock()
+                                    && state.wake_seq == wake_seq
+                                {
+                                    state.detected_wake_doa = Some(WakeDoaSnapshot {
+                                        status: "degraded".into(),
+                                        mic_geometry_source: geo_source,
+                                        degrade_code: "ERR_DOA_WORKER_SPAWN".into(),
+                                        degrade_reason: format!(
+                                            "Failed to spawn DoA worker thread: {err}"
+                                        ),
+                                        ..Default::default()
+                                    });
+                                    state.detected_wake_doa_seq = Some(wake_seq);
                                 }
                             }
                             break;
@@ -914,7 +912,7 @@ impl FastPathWorker {
                             }
                             let byte_off = skip_samples * 2;
                             if byte_off < chunk_bytes.len() {
-                                for pair in chunk_bytes[byte_off..].chunks_exact(2) {
+                                for pair in chunk_bytes[byte_off..].as_chunks::<2>().0 {
                                     pending_i16.push(i16::from_le_bytes([pair[0], pair[1]]));
                                 }
                             }

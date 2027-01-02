@@ -396,7 +396,7 @@ export class PluginServiceBroker {
         this.activeServices.set(serviceId, record);
 
         // Notify compatible watchers
-        for (const watcher of [...this.watchers]) {
+        for (const watcher of Array.from(this.watchers)) {
           if (
             watcher.serviceId === serviceId &&
             watcher.parentScope.active &&
@@ -413,7 +413,7 @@ export class PluginServiceBroker {
           if (this.activeServices.get(serviceId) === record) {
             this.activeServices.delete(serviceId);
           }
-          for (const watcher of [...this.watchers]) {
+          for (const watcher of Array.from(this.watchers)) {
             if (watcher.serviceId === serviceId && watcher.depScope) {
               const depScope = watcher.depScope;
               watcher.depScope = undefined;

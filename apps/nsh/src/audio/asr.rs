@@ -75,12 +75,14 @@ pub fn parse_wav_or_pcm16(bytes: &[u8], sample_rate: u32) -> Result<(u32, Vec<f3
 fn pcm16_to_mono_f32(bytes: &[u8], channels: usize) -> Result<Vec<f32>, String> {
     const INV_I16: f32 = 1.0 / 32768.0;
     let stride = channels * 2;
-    if bytes.len() % stride != 0 {
+    if !bytes.len().is_multiple_of(stride) {
         return Err(asr_error("ERR_AUDIO_FORMAT", "PCM16 buffer is misaligned"));
     }
     if channels == 1 {
         return Ok(bytes
-            .chunks_exact(2)
+            .as_chunks::<2>()
+            .0
+            .iter()
             .map(|b| i16::from_le_bytes([b[0], b[1]]) as f32 * INV_I16)
             .collect());
     }
@@ -338,6 +340,7 @@ impl SenseVoiceRunner {
         }
     }
 
+    #[cfg(test)]
     pub fn is_loaded(&self) -> bool {
         self.queue.0.lock().map(|g| g.loaded).unwrap_or(false)
     }
@@ -723,15 +726,14 @@ impl SenseVoiceRunner {
                     if let Ok(mut state) = jobs.lock()
                         && let Some((_, job)) =
                             state.entries.iter_mut().find(|(id, _)| id == &utterance_id)
+                        && !job.cancelled
                     {
-                        if !job.cancelled {
-                            job.metrics = metrics;
-                            let waiters: Vec<_> = job.waiters.drain(..).collect();
-                            for waiter in waiters {
-                                let _ = waiter.send(decoded.clone());
-                            }
-                            job.result = Some(decoded);
+                        job.metrics = metrics;
+                        let waiters: Vec<_> = std::mem::take(&mut job.waiters);
+                        for waiter in waiters {
+                            let _ = waiter.send(decoded.clone());
                         }
+                        job.result = Some(decoded);
                     }
                 }
             }
@@ -874,6 +876,7 @@ impl StreamingAsrRunner {
         }
     }
 
+    #[cfg(test)]
     pub fn push_pcm16(&self, bytes: &[u8]) -> bool {
         let Ok(samples) = pcm16_to_mono_f32(bytes, 1) else {
             return false;
@@ -910,6 +913,7 @@ impl StreamingAsrRunner {
         }
     }
 
+    #[cfg(test)]
     pub fn dropped_newest(&self) -> u64 {
         self.dropped_counter.load(Ordering::Acquire)
     }

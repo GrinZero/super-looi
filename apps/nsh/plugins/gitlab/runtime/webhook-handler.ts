@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { LanHttpRequest, LanHttpResponse, PluginContext, PluginTraceContext } from "../../../runtime/plugins/contracts.js";
-import { extractPluginFailure, PluginKernelError } from "../../../runtime/plugins/errors.js";
+import { extractPluginFailure } from "../../../runtime/plugins/errors.js";
 import type {
   GitLabPluginState,
   GitLabTriggerLogEntry,

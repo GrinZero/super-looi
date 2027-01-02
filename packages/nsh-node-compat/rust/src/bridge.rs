@@ -27,10 +27,10 @@ struct ShellLease {
 }
 impl Drop for ShellLease {
     fn drop(&mut self) {
-        if let Ok(mut jobs) = self.jobs.lock() {
-            if let Some(job) = jobs.remove(&self.id) {
-                job.cancelled.store(true, Ordering::Relaxed);
-            }
+        if let Ok(mut jobs) = self.jobs.lock()
+            && let Some(job) = jobs.remove(&self.id)
+        {
+            job.cancelled.store(true, Ordering::Relaxed);
         }
     }
 }
@@ -248,17 +248,17 @@ impl Bridge {
                     if text.is_empty() {
                         return;
                     }
-                    if let Ok(mut jobs) = jobs.lock() {
-                        if let Some(job) = jobs.get_mut(&output_id) {
-                            job.sequence += 1;
-                            job.queued_bytes += text.len();
-                            job.chunks.push_back(
-                                json!({"sequence":job.sequence,"stream":stream.name(),"text":text}),
-                            );
-                            while job.queued_bytes > 1024 * 1024 {
-                                if let Some(chunk) = job.chunks.pop_front() {
-                                    job.queued_bytes -= chunk["text"].as_str().unwrap_or("").len();
-                                }
+                    if let Ok(mut jobs) = jobs.lock()
+                        && let Some(job) = jobs.get_mut(&output_id)
+                    {
+                        job.sequence += 1;
+                        job.queued_bytes += text.len();
+                        job.chunks.push_back(
+                            json!({"sequence":job.sequence,"stream":stream.name(),"text":text}),
+                        );
+                        while job.queued_bytes > 1024 * 1024 {
+                            if let Some(chunk) = job.chunks.pop_front() {
+                                job.queued_bytes -= chunk["text"].as_str().unwrap_or("").len();
                             }
                         }
                     }

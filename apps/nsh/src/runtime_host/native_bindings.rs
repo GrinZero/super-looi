@@ -5,7 +5,7 @@
 
 use rquickjs::{Ctx, Function, prelude::Async};
 use serde_json::{Value, json};
-use std::{path::PathBuf, rc::Rc, sync::Arc};
+use std::{rc::Rc, sync::Arc};
 
 use super::{services_media::MediaServices, services_sys::SysServices};
 
@@ -32,7 +32,7 @@ fn json_result(res: Result<Value, String>) -> String {
 
 pub(crate) fn install(
     ctx: &Ctx<'_>,
-    data_dir: &PathBuf,
+    data_dir: &std::path::Path,
     platform_os: &str,
 ) -> rquickjs::Result<NativeServicesGuard> {
     let compat_dir = data_dir.join("node-compat");
@@ -131,7 +131,16 @@ pub(crate) fn install(
                                     "audio" | "xiaomi_camera" | "device_camera"
                                     | "device_motion" | "local_tts" | "embodied_webrtc" => {
                                         MediaServices::call_async(
-                                            audio, xcam, dcam, dm, tts, webrtc, service, method,
+                                            super::services_media::MediaAsyncHandles {
+                                                audio,
+                                                xiaomi_camera: xcam,
+                                                device_camera: dcam,
+                                                device_motion: dm,
+                                                local_tts: tts,
+                                                embodied_webrtc: webrtc,
+                                            },
+                                            service,
+                                            method,
                                             args,
                                         )
                                         .await

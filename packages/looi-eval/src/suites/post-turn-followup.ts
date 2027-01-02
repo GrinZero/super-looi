@@ -10,7 +10,6 @@ import {
 import { SqliteRuntimeStore } from "@super-looi/runtime/storage";
 import { checkForbiddenPatterns, checkRequiredPatterns } from "../graders.js";
 import type {
-  EvalCaseBase,
   EvalSuiteAdapter,
   GraderCheck,
   RecordedAssistantPayload,

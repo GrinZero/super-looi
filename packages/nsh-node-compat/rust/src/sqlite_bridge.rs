@@ -108,11 +108,9 @@ impl Databases {
                         {
                             Authorization::Deny
                         }
-                        AuthAction::Function { function_name }
-                            if function_name == "load_extension" =>
-                        {
-                            Authorization::Deny
-                        }
+                        AuthAction::Function {
+                            function_name: "load_extension",
+                        } => Authorization::Deny,
                         _ => Authorization::Allow,
                     }
                 }))
@@ -160,14 +158,13 @@ impl Databases {
             return Ok(response);
         }
         if op == "chunk_close" {
-            if let Some(cursor_id) = v["cursorId"].as_u64() {
-                if self
+            if let Some(cursor_id) = v["cursorId"].as_u64()
+                && self
                     .pending_chunks
                     .get(&cursor_id)
                     .is_some_and(|(db_id, _)| *db_id == id)
-                {
-                    self.pending_chunks.remove(&cursor_id);
-                }
+            {
+                self.pending_chunks.remove(&cursor_id);
             }
             return Ok(Value::Null);
         }

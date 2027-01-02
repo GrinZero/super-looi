@@ -44,7 +44,7 @@ export function TaskTraceView(props: {
   const busyAction = signal<"copy" | "file" | null>(null);
   const exportFeedback = signal<TraceExportUiFeedback | null>(null);
   effect(() => {
-    props.task.id;
+    void props.task.id;
     busyAction.set(null);
     exportFeedback.set(null);
   });

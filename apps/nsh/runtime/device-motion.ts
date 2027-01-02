@@ -419,7 +419,7 @@ export class MotionBroker {
   }
 
   private notifySubscriberErrors(error: Error): void {
-    for (const sub of [...this.subscribers.values()]) {
+    for (const sub of Array.from(this.subscribers.values())) {
       if (sub.closed || !sub.onError) continue;
       try {
         sub.onError(error);
@@ -485,7 +485,7 @@ export class MotionBroker {
       }
       this.lastSample = sample;
 
-      for (const sub of [...this.subscribers.values()]) {
+      for (const sub of Array.from(this.subscribers.values())) {
         if (sub.closed || sub.inFlight) continue;
         sub.inFlight = true;
         void (async () => {

@@ -229,7 +229,7 @@ class MockLanRoomPort implements NativeLanRoomPort {
   }
 
   stopAll(): void {
-    for (const roomId of [...this.rooms.keys()]) {
+    for (const roomId of Array.from(this.rooms.keys())) {
       this.closeRoom(roomId);
     }
   }
@@ -2509,7 +2509,8 @@ function createFakeCompanionDom() {
     closest(selector: string): FakeElement | null {
       if (!selector.startsWith("#")) return null;
       const targetId = selector.slice(1);
-      let cur: FakeElement | null = this;
+      if (this.id === targetId) return this;
+      let cur: FakeElement | null = this.parent;
       while (cur) {
         if (cur.id === targetId) return cur;
         cur = cur.parent;
@@ -2537,7 +2538,10 @@ function createFakeCompanionDom() {
         },
         ...eventInit,
       };
-      let cur: FakeElement | null = this;
+      for (const fn of this.listeners.get(type) ?? []) {
+        fn(event);
+      }
+      let cur: FakeElement | null = this.parent;
       while (cur && !stopped) {
         for (const fn of cur.listeners.get(type) ?? []) {
           fn(event);

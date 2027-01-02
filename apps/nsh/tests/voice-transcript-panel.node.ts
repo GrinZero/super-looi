@@ -6,10 +6,21 @@ import { createRemoteRuntimeBridge } from "../runtime/client/remote-runtime-adap
 import type { RuntimeHydrationPayload } from "../runtime/rpc/protocol.js";
 import {
   buildVoiceTranscriptEntries,
+  clearCopyFeedback,
   formatVoiceTranscriptForCopy,
+  INITIAL_COPY_FEEDBACK_STATE,
+  isAllCopied,
+  isTurnCopied,
+  markCopyAllFeedback,
+  markCopyTurnFeedback,
   nextTranscriptPinState,
+  repinTranscriptState,
+  RESPONSE_COPY_FEEDBACK_MS,
+  shouldResetCopyFeedback,
+  shouldShowBackToBottom,
   shouldShowVoiceStageSubtitles,
 } from "../ui/voice-transcript-model.js";
+import { bindLocale, t, type AppLocale } from "../i18n/index.js";
 
 const settle = (ms = 25) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
@@ -450,4 +461,181 @@ test("voice-transcript-model merges live partial turns without duplicates, forma
     contentSize: { height: 700 },
   });
   assert.equal(pin.pinnedToBottom, true);
+});
+
+test("voice-transcript-model decouples copy feedback lifecycle from streaming updates", () => {
+  assert.equal(RESPONSE_COPY_FEEDBACK_MS, 2000);
+
+  // Staying open in voice transcript mode while streaming updates arrive must NOT reset copy feedback
+  assert.equal(
+    shouldResetCopyFeedback(
+      { open: true, showingTranscript: true },
+      { open: true, showingTranscript: true },
+    ),
+    false,
+  );
+  // Staying open in single-reply mode must NOT reset copy feedback
+  assert.equal(
+    shouldResetCopyFeedback(
+      { open: true, showingTranscript: false },
+      { open: true, showingTranscript: false },
+    ),
+    false,
+  );
+  // Closing, opening, or switching display mode MUST reset copy feedback
+  assert.equal(
+    shouldResetCopyFeedback(
+      { open: true, showingTranscript: true },
+      { open: false, showingTranscript: true },
+    ),
+    true,
+  );
+  assert.equal(
+    shouldResetCopyFeedback(
+      { open: false, showingTranscript: true },
+      { open: true, showingTranscript: true },
+    ),
+    true,
+  );
+  assert.equal(
+    shouldResetCopyFeedback(
+      { open: true, showingTranscript: true },
+      { open: true, showingTranscript: false },
+    ),
+    true,
+  );
+
+  // Consecutive copy clicks switch active target and monotonically bump seq so timers restart
+  let feedback = INITIAL_COPY_FEEDBACK_STATE;
+  assert.equal(isAllCopied(feedback), false);
+  assert.equal(isTurnCopied(feedback, "turn-0-user"), false);
+
+  feedback = markCopyTurnFeedback(feedback, "turn-0-user");
+  assert.equal(isTurnCopied(feedback, "turn-0-user"), true);
+  assert.equal(isAllCopied(feedback), false);
+  const seq1 = feedback.seq;
+
+  // Clicking another turn switches active turn and bumps seq
+  feedback = markCopyTurnFeedback(feedback, "turn-1-assistant");
+  assert.equal(isTurnCopied(feedback, "turn-0-user"), false);
+  assert.equal(isTurnCopied(feedback, "turn-1-assistant"), true);
+  assert.ok(feedback.seq > seq1);
+  const seq2 = feedback.seq;
+
+  // Clicking copy-all clears turn highlight and bumps seq
+  feedback = markCopyAllFeedback(feedback);
+  assert.equal(isTurnCopied(feedback, "turn-1-assistant"), false);
+  assert.equal(isAllCopied(feedback), true);
+  assert.ok(feedback.seq > seq2);
+  const seq3 = feedback.seq;
+
+  // Clearing resets to none while preserving seq; clearing again is a no-op
+  feedback = clearCopyFeedback(feedback);
+  assert.equal(feedback.kind, "none");
+  assert.equal(feedback.seq, seq3);
+  assert.equal(clearCopyFeedback(feedback), feedback);
+});
+
+test("voice-transcript-model computes back-to-bottom visibility and keeps animated repin stable", () => {
+  // Hidden when pinned, when content does not overflow, or outside transcript mode
+  assert.equal(
+    shouldShowBackToBottom({
+      showingTranscript: true,
+      contentHeight: 700,
+      viewportHeight: 300,
+      pinState: { pinnedToBottom: true, lastScrollY: 400 },
+    }),
+    false,
+  );
+  assert.equal(
+    shouldShowBackToBottom({
+      showingTranscript: true,
+      contentHeight: 280,
+      viewportHeight: 300,
+      pinState: { pinnedToBottom: false, lastScrollY: 0 },
+    }),
+    false,
+  );
+  assert.equal(
+    shouldShowBackToBottom({
+      showingTranscript: false,
+      contentHeight: 700,
+      viewportHeight: 300,
+      pinState: { pinnedToBottom: false, lastScrollY: 100 },
+    }),
+    false,
+  );
+
+  // Visible when in transcript mode, content overflows viewport, and user scrolled up
+  let pin = nextTranscriptPinState(
+    { pinnedToBottom: true, lastScrollY: 400 },
+    { offset: { y: 120 }, size: { height: 300 }, contentSize: { height: 700 } },
+  );
+  assert.equal(pin.pinnedToBottom, false);
+  assert.equal(
+    shouldShowBackToBottom({
+      showingTranscript: true,
+      contentHeight: 700,
+      viewportHeight: 300,
+      pinState: pin,
+    }),
+    true,
+  );
+
+  // Clicking "Back to bottom" re-pins immediately and survives intermediate animated scroll frames
+  pin = repinTranscriptState(pin, 400);
+  assert.equal(pin.pinnedToBottom, true);
+  assert.equal(
+    shouldShowBackToBottom({
+      showingTranscript: true,
+      contentHeight: 700,
+      viewportHeight: 300,
+      pinState: pin,
+    }),
+    false,
+  );
+
+  // Intermediate downward animation frames toward y=400 must NOT re-unpin
+  pin = nextTranscriptPinState(pin, {
+    offset: { y: 220 },
+    size: { height: 300 },
+    contentSize: { height: 700 },
+  });
+  assert.equal(pin.pinnedToBottom, true);
+  pin = nextTranscriptPinState(pin, {
+    offset: { y: 390 },
+    size: { height: 300 },
+    contentSize: { height: 700 },
+  });
+  assert.equal(pin.pinnedToBottom, true);
+});
+
+test("voice transcript panel i18n keys provide localized back-to-bottom and turn copy labels", () => {
+  let locale: AppLocale = "zh-CN";
+  bindLocale(() => locale);
+  try {
+    locale = "zh-CN";
+    assert.equal(t("voiceBackToBottom"), "回到底部");
+    assert.equal(
+      t("voiceCopyTurnLabel", { turn: "2", role: "LOOI" }),
+      "复制第 2 轮 LOOI 的字幕",
+    );
+    assert.equal(
+      t("voiceCopiedTurnLabel", { turn: "2", role: "LOOI" }),
+      "已复制第 2 轮 LOOI 的字幕",
+    );
+
+    locale = "en-US";
+    assert.equal(t("voiceBackToBottom"), "Back to bottom");
+    assert.equal(
+      t("voiceCopyTurnLabel", { turn: "2", role: "LOOI" }),
+      "Copy turn 2 from LOOI",
+    );
+    assert.equal(
+      t("voiceCopiedTurnLabel", { turn: "2", role: "LOOI" }),
+      "Copied turn 2 from LOOI",
+    );
+  } finally {
+    bindLocale(() => "zh-CN");
+  }
 });

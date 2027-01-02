@@ -578,6 +578,7 @@ export interface NativeActiveTaskSummary {
 export interface NativeTaskHistoryFilter {query?:string;status?:string}
 export interface NativeAgentHistory {
  page(offset?:number,limit?:number,filter?:NativeTaskHistoryFilter):NativeTaskPage;
+ fetchPage?(offset?:number,limit?:number,filter?:NativeTaskHistoryFilter,options?:{force?:boolean}):Promise<NativeTaskPage>;
  details(id:string):NativeTask;
  subscribe(listener:(historyChanged:boolean)=>void):()=>void;
 }

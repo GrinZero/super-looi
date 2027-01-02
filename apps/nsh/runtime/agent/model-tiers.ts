@@ -353,7 +353,7 @@ export function applySetTierModel(
     ...(authType ? { authType } : {}),
   };
   const nextTiers: TieredModelBindings = {
-    ...(envelope.tiers ?? {}),
+    ...envelope.tiers,
     [tier]: normalized,
   };
 
@@ -361,7 +361,7 @@ export function applySetTierModel(
   const nextMeta =
     normalized.providerId !== "custom" && spec
       ? {
-          ...(envelope.providerMetadata ?? {}),
+          ...envelope.providerMetadata,
           [normalized.providerId]: {
             providerId: normalized.providerId,
             brandId: spec.brandId,
@@ -383,7 +383,7 @@ export function applyClearTierModel(
   envelope: ModelVaultEnvelope,
   tier: AgentModelTier,
 ): ModelVaultEnvelope {
-  const nextTiers: TieredModelBindings = { ...(envelope.tiers ?? {}) };
+  const nextTiers: TieredModelBindings = { ...envelope.tiers };
   delete nextTiers[tier];
   return {
     ...envelope,
@@ -396,7 +396,7 @@ export function applySetTierFallbackPolicy(
   tier: AgentModelTier,
   policy: TierFallbackPolicy | undefined,
 ): ModelVaultEnvelope {
-  const nextPolicies = { ...(envelope.tiers?.fallbackPolicies ?? {}) };
+  const nextPolicies = { ...envelope.tiers?.fallbackPolicies };
   const autoEnabled = isTierAutoFallbackEnabled(policy);
   if (policy && (policy.candidates.length > 0 || !autoEnabled)) {
     nextPolicies[tier] = {
@@ -415,7 +415,7 @@ export function applySetTierFallbackPolicy(
   return {
     ...envelope,
     tiers: {
-      ...(envelope.tiers ?? {}),
+      ...envelope.tiers,
       fallbackPolicies:
         Object.keys(nextPolicies).length > 0 ? nextPolicies : undefined,
     },

@@ -558,6 +558,12 @@ impl Drop for IntelligentUiHost {
     }
 }
 
+impl Default for IntelligentUiHost {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 #[class]
 impl IntelligentUiHost {
     /// Creates a lightweight host handle that only assigns a unique owner ID;

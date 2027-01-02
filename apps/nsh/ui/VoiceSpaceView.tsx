@@ -1,4 +1,4 @@
-import { safeAreaInsets, Scroll, signal, Text, View } from "nsh";
+import { Scroll, signal, Text, View } from "nsh";
 import { t, translateMessage } from "../i18n";
 import type { createAppStore } from "../store";
 import { CascadedVoiceSettings } from "./CascadedVoiceSettings";
@@ -15,7 +15,6 @@ export function VoiceSpaceView(props: {
   rightInset?: () => number;
   onOpenTranscript?: () => void;
 }) {
-  const insets = safeAreaInsets();
   const rightPadding = () => props.rightInset?.() ?? 0;
   const providerResetSeq = signal(0);
   const choosingProvider = signal(false);
@@ -162,14 +161,22 @@ export function VoiceSpaceView(props: {
                       }}
                     />
                   </View>
-                  <SwitchRow
-                    variant="flat"
-                    showDivider={false}
-                    testID="wake-auto-turn-toggle"
-                    label={t("voiceWakeAutoTurn")}
-                    checked={state().wakeAutoTurnEnabled !== false}
-                    onChange={(checked) => props.store.setWakeAutoTurnEnabled(checked)}
-                  />
+                  <View class="gap-1">
+                    <SwitchRow
+                      variant="flat"
+                      showDivider={false}
+                      testID="wake-auto-turn-toggle"
+                      label={t("voiceWakeAutoTurn")}
+                      checked={state().wakeAutoTurnEnabled !== false}
+                      onChange={(checked) => props.store.setWakeAutoTurnEnabled(checked)}
+                    />
+                    <Text
+                      testID="wake-auto-turn-prereq-hint"
+                      class="text-muted-foreground text-xs"
+                    >
+                      {t("wakeAutoTurnPrereqHint")}
+                    </Text>
+                  </View>
                 </View>
               </If>
             </View>

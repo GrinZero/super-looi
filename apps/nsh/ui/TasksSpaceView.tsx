@@ -26,6 +26,8 @@ type TaskStore = Pick<
       | "taskStatusFilter"
       | "setTaskStatusFilter"
       | "clearTaskFilters"
+      | "taskHistoryLoading"
+      | "taskHistoryError"
       | "copyTaskTrace"
       | "exportTaskTraceFile"
       | "cancelTaskById"
@@ -55,7 +57,12 @@ function TaskHistory(props: { store: TaskStore }) {
   const page = () => props.store.tasks();
   const searchQuery = () => props.store.taskSearchQuery?.() ?? "";
   const statusFilter = () => props.store.taskStatusFilter?.() ?? "all";
+  const isLoading = () => Boolean(props.store.taskHistoryLoading?.());
+  const historyError = () => props.store.taskHistoryError?.() || "";
   const hasActiveFilters = () => Boolean(searchQuery().trim()) || statusFilter() !== "all";
+  const retryHistory = () => {
+    void props.store.refreshTasks(page().offset, { force: true });
+  };
   const clearFilters = () => {
     if (props.store.clearTaskFilters) {
       props.store.clearTaskFilters();
@@ -138,40 +145,84 @@ function TaskHistory(props: { store: TaskStore }) {
       <If
         when={page().items.length > 0}
         else={
-          <View class="flex-1 items-center justify-center px-5 gap-3">
-            <If
-              when={hasActiveFilters()}
-              else={
-                <>
-                  <Text class="text-muted-foreground text-sm text-center">
-                    {t("noTaskHistoryYet")}
+          <If
+            when={isLoading()}
+            else={
+              <If
+                when={Boolean(historyError())}
+                else={
+                  <View class="flex-1 items-center justify-center px-5 gap-3">
+                    <If
+                      when={hasActiveFilters()}
+                      else={
+                        <>
+                          <Text class="text-muted-foreground text-sm text-center">
+                            {t("noTaskHistoryYet")}
+                          </Text>
+                          <If when={Boolean(props.store.backToFace)}>
+                            <ActionButton
+                              compact
+                              kind="quiet"
+                              testID="task-history-empty-start-chat"
+                              label={t("taskEmptyStartChat")}
+                              onPress={() => props.store.backToFace?.()}
+                            />
+                          </If>
+                        </>
+                      }
+                    >
+                      <Text class="text-muted-foreground text-sm text-center">
+                        {t("taskHistoryNoMatches")}
+                      </Text>
+                      <ActionButton
+                        compact
+                        kind="quiet"
+                        testID="task-history-clear-filters"
+                        label={t("taskClearFilters")}
+                        onPress={clearFilters}
+                      />
+                    </If>
+                  </View>
+                }
+              >
+                <View testID="task-history-error" class="flex-1 items-center justify-center px-5 gap-3">
+                  <Text class="text-destructive text-sm text-center">
+                    {translateMessage(historyError())}
                   </Text>
-                  <If when={Boolean(props.store.backToFace)}>
-                    <ActionButton
-                      compact
-                      kind="quiet"
-                      testID="task-history-empty-start-chat"
-                      label={t("taskEmptyStartChat")}
-                      onPress={() => props.store.backToFace?.()}
-                    />
-                  </If>
-                </>
-              }
-            >
-              <Text class="text-muted-foreground text-sm text-center">
-                {t("taskHistoryNoMatches")}
-              </Text>
-              <ActionButton
-                compact
-                kind="quiet"
-                testID="task-history-clear-filters"
-                label={t("taskClearFilters")}
-                onPress={clearFilters}
-              />
-            </If>
-          </View>
+                  <ActionButton
+                    compact
+                    kind="quiet"
+                    testID="task-history-retry"
+                    label={t("taskHistoryRetry")}
+                    onPress={retryHistory}
+                  />
+                </View>
+              </If>
+            }
+          >
+            <View class="flex-1 items-center justify-center px-5">
+              <LoadingIndicator testID="task-history-loading" label={t("taskHistoryLoading")} />
+            </View>
+          </If>
         }
       >
+        <If when={Boolean(historyError())}>
+          <View
+            testID="task-history-error-banner"
+            class="mx-2.5 mt-2 px-3 py-2 rounded-xl border border-destructive-border bg-destructive-bg flex-row items-center justify-between gap-2 shrink-0"
+          >
+            <Text class="flex-1 min-w-0 text-destructive text-xs">
+              {translateMessage(historyError())}
+            </Text>
+            <ActionButton
+              compact
+              kind="quiet"
+              testID="task-history-retry"
+              label={t("taskHistoryRetry")}
+              onPress={retryHistory}
+            />
+          </View>
+        </If>
         <Each of={[page().offset]} key={(offset) => offset}>
           {() => (
             <Scroll
@@ -525,18 +576,22 @@ export function TasksSpaceView(props: {
                 else={
                   <View class="flex-1 items-center justify-center px-6 gap-3">
                     <Text class="text-muted-foreground text-sm text-center">
-                      {t(
-                        props.store.tasks().total
-                          ? "taskSelectFromHistory"
-                          : Boolean(props.store.taskSearchQuery?.().trim()) ||
-                              (props.store.taskStatusFilter?.() ?? "all") !== "all"
-                            ? "taskHistoryNoMatches"
-                            : "taskEmptyDescription",
-                      )}
+                      {props.store.tasks().total
+                        ? t("taskSelectFromHistory")
+                        : props.store.taskHistoryLoading?.()
+                          ? t("taskHistoryLoading")
+                          : props.store.taskHistoryError?.()
+                            ? translateMessage(props.store.taskHistoryError?.() ?? "")
+                            : Boolean(props.store.taskSearchQuery?.().trim()) ||
+                                (props.store.taskStatusFilter?.() ?? "all") !== "all"
+                              ? t("taskHistoryNoMatches")
+                              : t("taskEmptyDescription")}
                     </Text>
                     <If
                       when={
                         !props.store.tasks().total &&
+                        !props.store.taskHistoryLoading?.() &&
+                        !props.store.taskHistoryError?.() &&
                         !props.store.taskSearchQuery?.().trim() &&
                         (props.store.taskStatusFilter?.() ?? "all") === "all" &&
                         Boolean(props.store.backToFace)

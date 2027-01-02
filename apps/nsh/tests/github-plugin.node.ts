@@ -129,7 +129,7 @@ class MockLanRoomPort implements NativeLanRoomPort {
   setForeground(): void {}
 
   stopAll(): void {
-    for (const id of [...this.rooms.keys()]) this.closeRoom(id);
+    for (const id of Array.from(this.rooms.keys())) this.closeRoom(id);
   }
 
   async sendHttp(input: {

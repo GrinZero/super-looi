@@ -3,7 +3,6 @@ import assert from "node:assert/strict";
 import {
   HomeAssistantGateway,
   InMemoryHaTransportAdapter,
-  FORBIDDEN_HIGH_RISK_DOMAINS,
 } from "../src/index.js";
 import { HomeRulesEngine } from "../src/index.js";
 import type { UserActionRef, HomeControlCommand } from "@super-looi/contracts";

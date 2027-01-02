@@ -229,7 +229,7 @@ export function tokenizeCodeLine(line: string, lang: FileLanguage): readonly Cod
   const tokens: CodeToken[] = [];
   const pattern =
     lang === "json"
-      ? /("(?:\\.|[^"\\])*"\s*:)|("(?:\\.|[^"\\])*")|(-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)|\b(true|false|null)\b|([{}\[\],:])/g
+      ? /("(?:\\.|[^"\\])*"\s*:)|("(?:\\.|[^"\\])*")|(-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)|\b(true|false|null)\b|([{}[\],:])/g
       : /("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`(?:\\.|[^`\\])*`)|(\/\/.*$|#.*$)|(-?\b\d+(?:\.\d+)?\b)|(\b[A-Za-z_][A-Za-z0-9_-]*\b(?=\s*:))|(\b[A-Za-z_][A-Za-z0-9_]*\b)|([{}()[\].,:;=?+\-*/<>!&|]+)/g;
 
   let lastIdx = 0;

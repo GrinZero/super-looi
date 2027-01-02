@@ -1521,7 +1521,7 @@ test("registration protocol helpers cover RFC 8628 begin/poll, HTTP 400 pending/
     namePreset: "LOOI",
     fetcher: (async (input: RequestInfo | URL, init?: RequestInit) => {
       assert.equal(String(input), "https://accounts.larksuite.com/oauth/v1/app/registration");
-      assert.equal((init?.headers as Record<string, string>)["content-type"], "application/x-www-form-urlencoded");
+      assert.equal((init?.headers as Record<string, string> | undefined)?.["content-type"], "application/x-www-form-urlencoded");
       seenBeginBodies.push(String(init?.body ?? ""));
       return new Response(
         JSON.stringify({

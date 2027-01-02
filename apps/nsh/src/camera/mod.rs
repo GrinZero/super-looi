@@ -43,6 +43,7 @@ struct Session {
     decoder: media::Decoder,
     audio: Mutex<audio::Audio>,
     audio_requested: tokio::sync::watch::Sender<bool>,
+    #[cfg(target_os = "ios")]
     runtime: tokio::runtime::Handle,
     cancelled: AtomicBool,
     error: Mutex<Option<String>>,
@@ -79,6 +80,7 @@ impl Session {
             decoder,
             audio: Mutex::default(),
             audio_requested: tokio::sync::watch::channel(false).0,
+            #[cfg(target_os = "ios")]
             runtime: tokio::runtime::Handle::current(),
             cancelled: AtomicBool::new(false),
             error: Mutex::new(None),

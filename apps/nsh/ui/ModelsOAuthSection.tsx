@@ -21,7 +21,7 @@ export function ModelsOAuthSection(props: {
   let browser: OAuthBrowser | undefined;
 
   effect(() => {
-    props.channel().providerId;
+    void props.channel().providerId;
     oauthCallbackUrl.set("");
     showManualCallback.set(false);
   });
